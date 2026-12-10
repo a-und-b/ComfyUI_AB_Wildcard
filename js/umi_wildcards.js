@@ -434,7 +434,10 @@ app.registerExtension({
             // Nodes 2.0 (Vue): textarea lives inside a node carrying data-node-id
             const nodeEl = target.closest("[data-node-id]");
             if (nodeEl) {
-                const node = app.graph?.getNodeById?.(nodeEl.getAttribute("data-node-id"));
+                // Look up in the graph on screen: inside an open subgraph the DOM
+                // node ids belong to that subgraph, not to the root app.graph (#24).
+                const graph = app.canvas?.graph ?? app.graph;
+                const node = graph?.getNodeById?.(nodeEl.getAttribute("data-node-id"));
                 if (node && node.type === "ABWildcardNode") return target;
             }
             // Legacy renderer: widget.element is tagged at node creation
