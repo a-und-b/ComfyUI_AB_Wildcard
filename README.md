@@ -416,7 +416,10 @@ __1-3$$colors__         Pick 1 to 3 random entries
 {50%yes|no}             50% chance for "yes", else "no"
 {5::red|3::blue|green}  Weighted choice (red=5, blue=3, green=1)
 {a|{b|{c|d}}}           Nested choices (unlimited depth)
+{50%{a|b}|}             Maybe a piece: half the runs one of a, b, else nothing
 ```
+
+The chance can come from a variable: `$p = {65%|35%}`, then `{$p{1$$__hat__|__scarf__},|}`. Put the comma **inside** the chance branch: with the comma outside, several empty pieces in a row leave a `, ,` behind (the tidy-up joins a pair of commas once). A chance that depends on another variable has no short form (`{a:0%|b:75%}` is not syntax, it stays as text); use `[if $mode=b : {75%…|}]`.
 
 ### Sequences (step through options in order)
 
@@ -500,6 +503,10 @@ __Fire Mage__           Pick a prompt from the "Fire Mage" card by name
 [shuffle: a, b, c, d]         Randomize order
 [clean: text, , with, ,gaps]  Remove double commas/spaces
 ```
+
+A `[clean: …]` ends at the first `]`, so it can't hold a `[gen …]` marker or another `[…]`. It is rarely needed: the finished prompt is tidied anyway (spaces, a doubled comma, a comma at either end).
+
+New lines in the prompt become spaces, not commas: end a line with `,` when the next line should be a separate phrase.
 
 ### Comments
 

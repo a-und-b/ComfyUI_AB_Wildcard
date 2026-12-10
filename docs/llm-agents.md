@@ -173,6 +173,9 @@ Characters with meaning — avoid them in literal prompt text:
   Only `__#…` and `<#…` are protected.
 - `{ } |` are choices; `$name` is a variable; `__x__` and `<x>` are wildcard lookups.
 - `[if …]`, `[clean: …]`, `[shuffle: …]` are commands. `[gen …]` passes through for `ABLLMPrep`.
+- `[clean: …]` ends at the first `]`: never put `[gen …]` or another `[…]` inside it (the markers break). It is rarely needed, the output is tidied anyway.
+- New lines become spaces, not commas: end a line with `,` to keep phrases apart.
+- No per-case chance (`{a:0%|b:75%}` stays literal). A chance may come from a variable (`$p = {65%|35%}`, `{$p{…},|}`); put the comma **inside** the chance branch, since the tidy-up joins a pair of commas only once (three empty pieces in a row leave `, ,`). Switch by case with `[if $mode=x : {75%{…},|}]`.
 - `<lora:name:0.8>` and other `<…>` that match no file stay literal.
 
 Grids: `{@…}` blocks plus seeds `0 … N-1` (one queued prompt per seed) give every combination exactly once.
