@@ -408,3 +408,13 @@ def test_file_edited_on_disk_is_read_without_refresh(wc_dir):
     assert run("__pets__") == "cat"
     f.write_text("dog!", encoding="utf8")  # no refresh click, no restart
     assert run("__pets__") == "dog!"
+
+
+def test_global_random_stream_untouched():
+    """Expanding a prompt must not reseed Python's global `random` for other nodes."""
+    import random
+    random.seed(123)
+    expected = [random.random() for _ in range(3)]
+    random.seed(123)
+    run("{a|b|c} {1-2$$x|y|z} __examples/subjects__", seed=5)
+    assert [random.random() for _ in range(3)] == expected

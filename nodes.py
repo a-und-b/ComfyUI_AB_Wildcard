@@ -1329,6 +1329,17 @@ class ABWildcardNode:
         return wildcard_fingerprint()
 
     def process(self, **kwargs):
+        # The expansion seeds Python's global `random` (every {a|b} pick draws from it).
+        # Put the global stream back afterwards: other nodes' randomness stays untouched.
+        # ponytail: global state swap; pass a random.Random through the replacers if
+        # another thread ever draws from `random` while a prompt expands.
+        state = random.getstate()
+        try:
+            return self._expand(**kwargs)
+        finally:
+            random.setstate(state)
+
+    def _expand(self, **kwargs):
         drop_stale_caches()
         # 1. EXTRACT INPUTS SAFELY (CRASH PROOFING)
         text = self.get_val(kwargs, "text", "", str)
