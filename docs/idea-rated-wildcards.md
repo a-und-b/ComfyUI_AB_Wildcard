@@ -1,7 +1,9 @@
 # Idea: rated wildcards — results feed back into later runs
 
-Status: idea, captured 2026-11-21. Not planned yet. Plan it in its own session
-after the UX rework in `plan-wildcard-io.md` is built (it builds on Save/Load).
+Status: idea, captured 2026-11-21. Planned on 2026-12-11 together with the
+decide model as one feature: **`plan-weighted-options.md`** (stage 5 there).
+This file stays as the record of the idea and its first decisions; the plan is
+the current source.
 
 ## Goal
 

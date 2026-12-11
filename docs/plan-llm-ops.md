@@ -150,6 +150,8 @@ prompt, or a context the user wires in.
   between Prep and Apply.
 - LLM-based wildcard picking: it drifts to "safe" entries and kills batch
   diversity (reasoning in `ComfyUI_AB_Prompt_Adapter/docs/KONZEPT.md` §3.2).
+  Still true for a model that picks; `plan-weighted-options.md` (2026-12-11)
+  lets a model only weight options while the seed draws.
 - Prompt weighting and target-model style: that stays with the Prompt Adapter.
 
 ## Decided (Holger, 2026-11-21)
