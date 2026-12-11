@@ -204,6 +204,7 @@ AB Image from Folder ─image→ your workflow (img2img, upscale, IPAdapter …)
 ```
 
 - `folder`: a folder inside `ComfyUI/input` (`shoot_01`), or an absolute path on the machine ComfyUI runs on. The images have to be there; on a remote ComfyUI, copy them over first.
+- Absolute paths work inside `ComfyUI/input` and `ComfyUI/output`. For any other folder, set the environment variable `AB_IMAGE_FOLDERS` before starting ComfyUI, several folders separated by `:` (`;` on Windows): `export AB_IMAGE_FOLDERS="/Volumes/shoots:~/Pictures/refs"`. The node's thumbnails are served over ComfyUI's web server, so without this limit a ComfyUI started with `--listen` would show any folder to anyone on the network.
 - `pick`:
   - **in order** — file 1, 2, 3 … and back to 1. To run a whole folder, set Batch count to the node's `count`.
   - **shuffled, no repeats** — every image once per round, in a shuffled order (like `{!…}`).

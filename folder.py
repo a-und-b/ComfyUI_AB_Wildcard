@@ -33,16 +33,48 @@ THUMB = 160
 
 # --- pure logic (pytest reaches it without ComfyUI) ---
 
-def resolve_folder(folder, input_dir):
-    """Absolute path for the folder widget. Relative paths stay inside input_dir."""
+FOLDERS_ENV = "AB_IMAGE_FOLDERS"
+
+
+def allowed_roots(output_dir):
+    """Folders besides ComfyUI/input that an absolute path may point into: output, plus AB_IMAGE_FOLDERS.
+
+    The folder reaches the HTTP routes below, so without a limit a ComfyUI started with
+    --listen would show any folder on the machine to anyone on the network.
+    """
+    extra = os.environ.get(FOLDERS_ENV, "").split(os.pathsep)
+    return [output_dir] + [os.path.expanduser(p.strip()) for p in extra if p.strip()]
+
+
+def _inside(path, root):
+    root = os.path.abspath(root)
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # Windows: different drives
+        return False
+
+
+def resolve_folder(folder, input_dir, roots=()):
+    """Absolute path for the folder widget. Relative paths stay inside input_dir, absolute ones
+    inside input_dir or one of `roots`.
+
+    ponytail: abspath, not realpath: a symlink placed inside an allowed folder is followed on purpose
+    (only someone with access to the machine can create it).
+    """
     folder = (folder or "").strip()
     if not folder:
         raise ValueError(f"{NAME}: no folder set. Type a folder inside ComfyUI/input, or an absolute path.")
-    if os.path.isabs(folder):
-        return os.path.normpath(folder)
     base = os.path.abspath(input_dir)
+    if os.path.isabs(folder):
+        path = os.path.abspath(folder)
+        if any(_inside(path, r) for r in (base, *roots)):
+            return path
+        raise ValueError(
+            f"{NAME}: {path} is outside the folders this node may read (ComfyUI/input, ComfyUI/output). "
+            f"To allow it, set the environment variable {FOLDERS_ENV} to that folder before starting ComfyUI "
+            f"(several separated by {os.pathsep!r}).")
     path = os.path.abspath(os.path.join(base, folder))
-    if os.path.commonpath([base, path]) != base:
+    if not _inside(path, base):
         raise ValueError(f"{NAME}: {folder!r} leaves the input folder ({base}). Use an absolute path instead.")
     return path
 
@@ -122,10 +154,10 @@ def thumbnail(path, mtime_ns, size=THUMB):
     return buf.getvalue()
 
 
-def fingerprint(folder, match, sort, input_dir):
+def fingerprint(folder, match, sort, input_dir, roots=()):
     """Changes when a matching file is added, removed or touched."""
     try:
-        path = resolve_folder(folder, input_dir)
+        path = resolve_folder(folder, input_dir, roots)
         files = list_images(path, match, sort)
     except (ValueError, OSError):
         return float("nan")  # run, so the error shows
@@ -169,8 +201,8 @@ class ABImageFromFolder(io.ComfyNode):
                             "load images from directory", "dirgir", "image sequence"],
             inputs=[
                 io.String.Input("folder", default="",
-                                tooltip="Folder inside ComfyUI/input (e.g. shoot_01), or an absolute path "
-                                        "on the ComfyUI machine"),
+                                tooltip="Folder inside ComfyUI/input (e.g. shoot_01), or an absolute path inside "
+                                        "input, output or a folder listed in AB_IMAGE_FOLDERS"),
                 io.Combo.Input("pick", options=[IN_ORDER, SHUFFLED, RANDOM, SELECTED],
                                tooltip="in order: file 1, 2, 3 …\n"
                                        "shuffled, no repeats: every image once per round, in a shuffled order\n"
@@ -202,11 +234,11 @@ class ABImageFromFolder(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, folder, match=DEFAULT_MATCH, sort=BY_NAME, **_kwargs):
-        return fingerprint(folder, match, sort, folder_paths.get_input_directory())
+        return fingerprint(folder, match, sort, folder_paths.get_input_directory(), _roots())
 
     @classmethod
     def execute(cls, folder, pick, seed, file="", every=1, match=DEFAULT_MATCH, sort=BY_NAME):
-        path = resolve_folder(folder, folder_paths.get_input_directory())
+        path = resolve_folder(folder, folder_paths.get_input_directory(), _roots())
         files = list_images(path, match, sort)
         if pick == SELECTED:
             index = index_of(files, file, match)
@@ -223,8 +255,12 @@ class ABImageFromFolder(io.ComfyNode):
 routes = server.PromptServer.instance.routes
 
 
+def _roots():
+    return allowed_roots(folder_paths.get_output_directory())
+
+
 def _folder(query):
-    return resolve_folder(query.get("folder", ""), folder_paths.get_input_directory())
+    return resolve_folder(query.get("folder", ""), folder_paths.get_input_directory(), _roots())
 
 
 @routes.get("/ab_wildcard/folder/list")
