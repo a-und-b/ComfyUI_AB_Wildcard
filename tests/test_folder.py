@@ -69,10 +69,28 @@ def test_dotdot_refused(tmp_path, bad):
         f.resolve_folder(bad, str(tmp_path / "input"))
 
 
-def test_absolute_allowed_and_empty_refused(tmp_path):
-    assert f.resolve_folder(str(tmp_path), "/elsewhere") == str(tmp_path)
+def test_absolute_inside_input_or_roots_allowed(tmp_path):
+    inp, out = tmp_path / "input", tmp_path / "output"
+    assert f.resolve_folder(str(inp / "shoot"), str(inp)) == str(inp / "shoot")
+    assert f.resolve_folder(str(out / "run"), str(inp), [str(out)]) == str(out / "run")
+
+
+@pytest.mark.parametrize("bad", ["/etc", "{tmp}/input2", "{tmp}/input/../secret"])
+def test_absolute_outside_refused(tmp_path, bad):
+    with pytest.raises(ValueError, match="AB_IMAGE_FOLDERS"):
+        f.resolve_folder(bad.format(tmp=tmp_path), str(tmp_path / "input"), [str(tmp_path / "output")])
+
+
+def test_empty_refused(tmp_path):
     with pytest.raises(ValueError, match="no folder set"):
         f.resolve_folder("  ", str(tmp_path))
+
+
+def test_allowed_roots_from_env(monkeypatch):
+    monkeypatch.setenv(f.FOLDERS_ENV, os.pathsep.join(["/shoots", " ", "~/pics"]))
+    assert f.allowed_roots("/out") == ["/out", "/shoots", os.path.expanduser("~/pics")]
+    monkeypatch.delenv(f.FOLDERS_ENV)
+    assert f.allowed_roots("/out") == ["/out"]
 
 
 # --- listing ----------------------------------------------------------------------
@@ -116,7 +134,7 @@ def test_empty_and_missing_folder_errors(tmp_path):
 
 def test_fingerprint_changes_on_add_and_touch(tmp_path):
     touch(tmp_path / "a.png", mtime=1000)
-    fp = lambda: f.fingerprint(str(tmp_path), f.DEFAULT_MATCH, f.BY_NAME, "/unused")  # noqa: E731
+    fp = lambda: f.fingerprint(str(tmp_path), f.DEFAULT_MATCH, f.BY_NAME, str(tmp_path))  # noqa: E731
     first = fp()
     assert fp() == first
     touch(tmp_path / "notes.txt")  # not matched: no re-run
