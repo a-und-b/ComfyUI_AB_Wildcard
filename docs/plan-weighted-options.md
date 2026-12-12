@@ -177,6 +177,15 @@ Taken as recommended in the spike report, on the extended series' numbers
    with less position bias and the same speed once loaded. The model stays an
    input on AB Ollama Decide, so a machine without room for the 8B can set the
    2B.
+   Confirmed the same day by a comparison of eleven local models
+   (`bench.py`, report section "Modellvergleich"): Qwen3.8-27B, Qwen3.6-35B-A3B
+   and Gemma-4-26B-A4B weight no better (85–88 % vs 85 %) at 18–24 GB and
+   2–5× the time. The official `qwen3.5:9b` is an equal alternative (82 %,
+   better check and image → LoRA). `qwen3.5:4b` weights as well (85 %) but
+   cannot check (AUC 0.68), so on a small machine it replaces the 2B for
+   weights only. Finetunes (Satyr-4B, a "heretic" Qwen3-VL-8B) fail; use
+   official or cleanly abliterated models. A large model improves only the
+   contradiction check (AUC up to 0.89 vs 0.81).
 6. **No second knob.** λ is the only one; `spread` had no effect on the 8B.
    The lab's `spread` does not go into the pack.
 7. **The floor covers the candidates only.** For lists over 20 the candidates
