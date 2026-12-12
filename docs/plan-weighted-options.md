@@ -105,11 +105,38 @@ node "AB Decide Lab (spike)" installed on dd-machine as
   (`Instruct: … Query: …`): "castle courtyard" for a knight moves from rank 5
   to rank 1.
 
+Extended series (same day, `series.py`, `series_f.py`; test wildcards in
+`wildcards/decide-lab/` on dd-machine: 8 worlds, 24 characters, 176 options,
+every line belongs to one world, so "fits" is countable):
+- **8B everywhere.** Favourite fits the character's world in 84 % of 96
+  questions over 48 options (2B 66 %, uniform 12.5 %); 0.12 s per pick on 8B
+  vs 0.14 s on 2B with both models loaded. The 4.2 s of the first run was a
+  model swap in VRAM. The 2B's favourite flips on reversed order in 67 % of
+  questions (8B 32 %).
+- **No second knob.** `spread` 2 leaves the 8B unchanged (67 % → 66 % fitting
+  draws at λ 0.8) and costs the 2B (42 % → 31 %). λ trades fit against variety:
+  8B at λ 0.8 gives 67 % fitting draws and 2.4 distinct fitting options over
+  50 seeds; at λ 1 84 % but nearly always the same one.
+- **Floor over the prefiltered 20** raises fitting draws slightly (67 % → 70 %).
+- **Picks must not see each other's draws.** In a chain where each pick reads
+  the earlier ones, one misfit pulls the next ones along (knight → tweed
+  deerstalker → pocket watch → London daylight); 2.15 of 4 parts fit on 8B.
+- **The base-model filter is required for LoRAs.** Over all 890 LoRAs the
+  prefilter still finds the right one 13/13, but the 8B picks it only 6/13:
+  the misses are the same style trained for another base model. With the
+  filter 13/13 (2B 9/13).
+- **Image → LoRA is limited by the prefilter:** a LoRA's own preview image as
+  reference puts that LoRA in the prefiltered 20 only 9/16 times (caption
+  query); 8B ranks it first 6/16.
+- **Per-option yes/no scoring is worse** than the letter softmax: fitting
+  options 0.80, others 0.45, 36 % fitting draws.
+- **Subtle contradictions** (one part from another world) only at AUC 0.81
+  (8B); the check catches outliers, not fine mismatches.
+
 Open after the spike (to decide with Holger, see the report's cards):
-- Model per purpose: 2B for weights, 8B for image and contradiction check
-  (recommended), or 8B everywhere plus a second knob.
-- A second knob `spread` (temperature on p) after all; the lab node has it
-  for trying. Needed only if the 8B weights.
+- Model: 8B everywhere (recommended after the extended series), or 2B for
+  weights where the 8B does not fit next to the image model.
+- A second knob `spread`: recommended no (no effect on the 8B).
 - Where the floor `(1−λ)/n` goes for lists over 20: recommended only over
   the 20 prefiltered options. Over all of them, 87 LoRAs at λ = 0.8 draw an
   arbitrary LoRA on every fifth seed.
@@ -175,7 +202,8 @@ two Prep/Apply pairs in series. For `pick`:
 - resolves the options: `__file__` via the existing `TagLoader.load_tags`
   (reading files is no network), inline options by `|`;
 - builds one decide request per marker: question, context (scope `full` = rest
-  of the prompt with the marker removed, `input` = the `context` input, e.g. a
+  of the prompt with every pick marker removed, so no pick sees another's
+  draw, `input` = the `context` input, e.g. a
   briefing), options. LoRA tags stay visible in the option text, followed by
   what the LoRA's sidecar says (name, tags, trigger words); the model reads
   that text, the drawn option stays the tag as written. A source
