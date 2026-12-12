@@ -153,8 +153,16 @@ Decisions 5–7 below settle the questions the spike left open.
    `{a|b}` in an option still work.
 3. **Probabilities → seeded weights: one knob.** Apply gets a `seed` input and
    a `model influence` λ (0–1, default 0.8):
-   `w_i = λ·p_i + (1−λ)/n`, drawn with `random.Random(f"{seed}|{marker index}")`
-   by inverse CDF over the options in file order. `p_i` is rounded to 3
+   `w_i = λ·p_i + (1−λ)/n`, drawn with
+   `random.Random(f"{seed}|{marker text}|{occurrence}")` by inverse CDF over
+   the options in file order. The salt is the marker's own text (plus its
+   count among identical markers in the prompt), not its position: the lab
+   used the index, and the MOSS showcase on 2026-12-12 showed two Apply nodes
+   with different templates landing in the floor at the same slot because
+   their 4th markers shared a salt. With the text as salt, reordering a
+   template does not change a pick, and the same marker in two branches
+   (λ 0 vs λ 0.8) still shares its noise, which is what a side-by-side
+   comparison wants. `p_i` is rounded to 3
    decimals first, so tiny numeric noise between GPUs cannot flip a pick
    unless the draw lands right on a boundary. λ = 0 is today's uniform pick.
    Fallback: a missing or unparseable answer for a marker → uniform draw, the
