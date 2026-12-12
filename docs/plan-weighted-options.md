@@ -1,6 +1,6 @@
 # Plan: context-aware option weights (decide model + rated wildcards)
 
-Status: planned 2026-12-11; stage 0 spike and extended series done 2026-12-12, decisions 5–8 taken; nothing built in the pack. One feature with two sources of
+Status: planned 2026-12-11; stage 0 spike and extended series done 2026-12-12, decisions 5–10 taken; nothing built in the pack. One feature with two sources of
 weight: a local decide model (how well an option fits this prompt) and, later,
 ratings (how well an option did in past images). Replaces the open planning of
 `docs/idea-rated-wildcards.md`, which stays as the record of that idea.
@@ -203,6 +203,15 @@ Taken as recommended in the spike report, on the extended series' numbers
    node inside AB Wildcard risks the Registry's network-call flag. Revisit
    only from user tasks, not from the pack layout. Architecture page:
    https://claude.ai/artifact/Xvg45ZN8LbCsLB4o6gaDyq.
+9. **Mixed prompts: pick first, then rewrite.** A prompt with pick and
+   rewrite markers runs the pick pair (Prep `pick` → Decide → Apply) before
+   the rewrite pair (Prep `rewrite` → text generator → Apply), so `[gen fit]`
+   and the other rewrite operations see the drawn options. The example
+   workflow for mixed markers shows this order.
+10. **Stage 4 is planned after a lab test.** Before the stage is planned, the
+    lab measures "which of k variants is coherent" as a pick over whole
+    prompts (k expansions with seed, seed+1, …) against the yes/no check
+    (8B: AUC 0.81 on subtle mixes). The stage's design follows that result.
 
 Assumed, not decided (correct at stage start if wrong):
 - One Ollama on dd-machine serves both machines; the Mac's ComfyUI points AB
@@ -283,7 +292,8 @@ Ordered by dependency; each ends releasable.
    LoRA Loader.
 4. **Contradiction check with reroll** (use case 3). Open design: a graph has
    no loop, so "reroll" is likely k candidate expansions and a decide over
-   "which is most coherent". Settle at stage start.
+   "which is most coherent". Lab test first (decision 10), then settle the
+   design, including which node produces the k variants.
 5. **Rated wildcards** (use case 6): trace output on AB Wildcard, ledger,
    rating UI, ratings in the weight formula. The idea doc's open questions
    (storage, scale, UI place, option identity, team use on dd-machine) are
