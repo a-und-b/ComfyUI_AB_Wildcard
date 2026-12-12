@@ -1,6 +1,6 @@
 # Plan: context-aware option weights (decide model + rated wildcards)
 
-Status: planned 2026-12-11; stage 0 spike and extended series done 2026-12-12, decisions 5–7 taken; nothing built in the pack. One feature with two sources of
+Status: planned 2026-12-11; stage 0 spike and extended series done 2026-12-12, decisions 5–8 taken; nothing built in the pack. One feature with two sources of
 weight: a local decide model (how well an option fits this prompt) and, later,
 ratings (how well an option did in past images). Replaces the open planning of
 `docs/idea-rated-wildcards.md`, which stays as the record of that idea.
@@ -193,6 +193,16 @@ Taken as recommended in the spike report, on the extended series' numbers
    0 for the rest. Lists of up to 20 are unchanged (k = n). Decide's answer
    names the candidates so Apply can spread the floor; a missing answer still
    draws uniformly over all options (decision 3's fallback).
+8. **Separate nodes, shipped with a subgraph.** Prep, Decide and Apply stay
+   single nodes in their packs (decision 1). Stage 1's example workflow wraps
+   them with one shared seed in a subgraph "AB Decide Pick", so a user wires
+   one block instead of four nodes. Considered and set aside on 2026-12-12: a
+   new combined pack ("AB Prompt Lab") with fewer, larger nodes. It would mean
+   maintaining old and new packs side by side (the Registry cannot deprecate
+   single nodes, and existing workflows must keep loading), and a network
+   node inside AB Wildcard risks the Registry's network-call flag. Revisit
+   only from user tasks, not from the pack layout. Architecture page:
+   https://claude.ai/artifact/Xvg45ZN8LbCsLB4o6gaDyq.
 
 Assumed, not decided (correct at stage start if wrong):
 - One Ollama on dd-machine serves both machines; the Mac's ComfyUI points AB
@@ -263,7 +273,8 @@ Ordered by dependency; each ends releasable.
 0. **Spike** (no shipped code): done 2026-12-12, see "Spike results" above.
 1. **pick for ≤ 20 options** (use cases 1 small, 5): AB Wildcard marker
    protection; Prep `markers: pick`; AB Ollama Decide without prefilter;
-   Apply weights, seed, fallback, report; example workflow; README section
+   Apply weights, seed, fallback, report; example workflow with the
+   "AB Decide Pick" subgraph (decision 8); README section
    (and the README promise checked word for word).
 2. **Large files** (use case 1 complete): embedding prefilter and cache in
    AB Ollama Decide.
