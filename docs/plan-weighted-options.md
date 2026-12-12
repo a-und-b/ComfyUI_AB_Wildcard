@@ -1,6 +1,6 @@
 # Plan: context-aware option weights (decide model + rated wildcards)
 
-Status: planned 2026-12-11; stage 0 spike done 2026-12-12, nothing built in the pack. One feature with two sources of
+Status: planned 2026-12-11; stage 0 spike and extended series done 2026-12-12, decisions 5–7 taken; nothing built in the pack. One feature with two sources of
 weight: a local decide model (how well an option fits this prompt) and, later,
 ratings (how well an option did in past images). Replaces the open planning of
 `docs/idea-rated-wildcards.md`, which stays as the record of that idea.
@@ -44,7 +44,7 @@ Use cases, ranked by Holger (2026-12-11):
 **Supersedes a non-goal of `plan-llm-ops.md`**: "LLM-based wildcard picking:
 it drifts to safe entries and kills batch diversity". That holds when the
 model picks. Here the model only shifts weights, the seed still draws, and
-every option keeps a floor of `(1−λ)/n` (see decision 3), so a batch stays
+every candidate keeps a floor (decisions 3 and 7), so a batch stays
 varied. The batch-diversity check in stage 1 is what keeps this claim honest.
 
 ## Verified (2026-12-11)
@@ -133,13 +133,7 @@ every line belongs to one world, so "fits" is countable):
 - **Subtle contradictions** (one part from another world) only at AUC 0.81
   (8B); the check catches outliers, not fine mismatches.
 
-Open after the spike (to decide with Holger, see the report's cards):
-- Model: 8B everywhere (recommended after the extended series), or 2B for
-  weights where the 8B does not fit next to the image model.
-- A second knob `spread`: recommended no (no effect on the 8B).
-- Where the floor `(1−λ)/n` goes for lists over 20: recommended only over
-  the 20 prefiltered options. Over all of them, 87 LoRAs at λ = 0.8 draw an
-  arbitrary LoRA on every fifth seed.
+Decisions 5–7 below settle the questions the spike left open.
 
 ## Decisions (Holger, 2026-12-11)
 
@@ -169,16 +163,34 @@ Open after the spike (to decide with Holger, see the report's cards):
 4. **Large files (> 20 options): embedding prefilter, then decide.** AB Ollama
    Decide embeds the context and every option (`/api/embed`), keeps the 20
    most similar, and runs the logprob call on those. Options outside the top
-   20 get `p = 0`, so they keep only the floor `(1−λ)/n`. Option embeddings
+   20 get weight 0 (decision 7). Option embeddings
    are cached per (embedding model, option text), so a file is embedded once;
    per run only the context is embedded.
+
+## Decisions after the spike (Holger, 2026-12-12)
+
+Taken as recommended in the spike report, on the extended series' numbers
+(see "Spike results").
+
+5. **One model for everything: the 8B** (`qwen3-vl:8b` class) decides
+   weights, images and the check. It fits better than the 2B (84 % vs 66 %)
+   with less position bias and the same speed once loaded. The model stays an
+   input on AB Ollama Decide, so a machine without room for the 8B can set the
+   2B.
+6. **No second knob.** λ is the only one; `spread` had no effect on the 8B.
+   The lab's `spread` does not go into the pack.
+7. **The floor covers the candidates only.** For lists over 20 the candidates
+   are the 20 prefiltered options: `w_i = λ·p_i + (1−λ)/k` for them (k = 20),
+   0 for the rest. Lists of up to 20 are unchanged (k = n). Decide's answer
+   names the candidates so Apply can spread the floor; a missing answer still
+   draws uniformly over all options (decision 3's fallback).
 
 Assumed, not decided (correct at stage start if wrong):
 - One Ollama on dd-machine serves both machines; the Mac's ComfyUI points AB
   Ollama Decide at it over Tailscale (the node's URL field), no Ollama install
   on the Mac.
-- Models: decide `Qwen3.5-2B` (present on dd-machine, verified above); vision
-  `qwen3-vl:8b` class (a variant is present); embedding `qwen3-embedding:0.6b`
+- Models: decide and vision `qwen3-vl:8b` class (decision 5; a variant is
+  present on dd-machine); embedding `qwen3-embedding:0.6b`
   (Apache-2.0, needs one `ollama pull`). Check the licence of `kev-4b` before
   considering it.
 
@@ -214,10 +226,12 @@ two Prep/Apply pairs in series. For `pick`:
 
 **AB Ollama Decide** (AB Simple Ollama) — inputs: URL, decide model, optional
 embedding model, optional image, `prompt` (the JSON request). Per request:
-prefilter if more than 20 options, letter the options, one `/api/chat` with
+prefilter if more than 20 options, letter the options, `/api/chat` with
 `logprobs`, `top_logprobs: 20`, `think: false`, `temperature: 0`, softmax over
-the letters found. Output: one line per request, `N: A=0.80 B=0.08 …`, mapped
-back to the original option indices (`N: 12=0.80 40=0.08 …`). Reuses
+the letters found; asked twice, options forward and reversed, and averaged
+(position bias, see the spike). Output: one line per request, mapped back to
+the original option indices and listing every candidate, zeros included, so
+Apply knows where the floor goes (decision 7): `N: 12=0.80 40=0.08 3=0.00 …`. Reuses
 `_normalize_ollama_url` / `_allowed_hosts` and the image encoding of
 `SimpleOllamaNode`.
 
@@ -228,7 +242,7 @@ drawn option, its weight, the top three, or "uniform: <why>". Limit: `$variables
 set in the original prompt are not visible to that second expansion.
 
 **Rated wildcards (stage 5)** multiply into the same formula:
-`w_i ∝ (λ·p_i + (1−λ)/n) · r_i`, with `r_i` from the ratings ledger and a floor
+`w_i ∝ (λ·p_i + (1−λ)/k) · r_i` (k candidates, decision 7), with `r_i` from the ratings ledger and a floor
 above zero. Without a decide model (plain `__file__` picks) `w_i ∝ r_i`. The
 idea doc's points stay: a trace of picks, a ledger, a minimal rating UI in
 ComfyUI, a "use ratings" switch.
