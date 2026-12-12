@@ -1,6 +1,6 @@
 # Plan: context-aware option weights (decide model + rated wildcards)
 
-Status: planned 2026-12-11, nothing built. One feature with two sources of
+Status: planned 2026-12-11; stage 0 spike done 2026-12-12, nothing built in the pack. One feature with two sources of
 weight: a local decide model (how well an option fits this prompt) and, later,
 ratings (how well an option did in past images). Replaces the open planning of
 `docs/idea-rated-wildcards.md`, which stays as the record of that idea.
@@ -65,8 +65,46 @@ varied. The batch-diversity check in stage 1 is what keeps this claim honest.
 - **Limit that shapes the design:** `top_logprobs` ≤ 20, so one call ranks at
   most 20 options (letters A–T). Qwen tokenizers split numbers into single
   digits, so letters, not numbers, label the options.
-- Not checked: logprobs with an image attached (`images` on `/api/chat`),
-  position bias (option A favoured), embedding quality for "fits".
+
+## Spike results (stage 0, 2026-12-12)
+
+Report: https://claude.ai/artifact/D2yMWnxEbjgRhVPFNPBiXF. Lab code outside
+the repo (`~/dev/comfy/ab_decide_lab/`: `decide_core.py`, `spike.py`, a lab
+node "AB Decide Lab (spike)" installed on dd-machine as
+`custom_nodes/ab_decide_lab`, not part of any pack). Models: Qwen3.5-2B
+(`hf.co/unsloth/Qwen3.5-2B-GGUF:Q4_0`), Qwen3-VL-8B
+(`huihui_ai/qwen3-vl-abliterated:8b-instruct`), `qwen3-embedding:0.6b`.
+
+- **All six use cases carry**, with the right model per purpose:
+  - 1 (large file): 90 backgrounds, prefilter to 20 then decide: 4/5 plausible
+    on 2B, 5/5 on 8B; 0.06 s per pick on 2B once the file is embedded (first
+    embedding of the file 9.3 s).
+  - 2 (image): mood 4/4 on 8B, 2/4 on 2B (Qwen3.5-2B takes images too);
+    LoRA from an image only 2/4 on both. 8B 18 s per image including a caption
+    for the prefilter.
+  - 3 (contradiction): 8B separates 12/12 (P(yes) 0.00 vs ≥ 0.996); 2B only
+    narrowly (≤ 0.54 vs ≥ 0.61). Reroll with seed+1 works when the check sits
+    in the node that expands the template.
+  - 4 (LoRA by style): 4/5 on 2B, 5/5 on 8B from file names alone; the
+    metadata model name helps on a cryptic file name.
+  - 5 (briefing): plausible on both.
+  - 6 (ratings): only the arithmetic checked, no real ratings.
+- **Speed:** 0.04 s per decide call on 2B, 0.09 s on 8B, model loaded.
+- **Position bias (2B):** the favourite flips in 2 of 6 questions when the
+  options are reversed; asking in both orders and averaging gives 6/6. Make
+  both orders the default (two calls).
+- **The 8B is near-binary:** top option ≥ 0.98 in 24 of 30 answers. With the
+  one-knob formula, weighting then degrades to "model favourite or floor";
+  20 seeds at λ = 1 give 3 distinct lighting options on 8B vs 4 on 2B.
+- **Embedding queries need the instruction prefix** of qwen3-embedding
+  (`Instruct: … Query: …`): "castle courtyard" for a knight moves from rank 5
+  to rank 1.
+
+Open after the spike (to decide with Holger, see the report's cards):
+- Model per purpose: 2B for weights, 8B for image and contradiction check
+  (recommended), or 8B everywhere plus a second knob.
+- A second knob `spread` (temperature on p) after all; the lab node has it
+  for trying. Needed only if the 8B weights.
 
 ## Decisions (Holger, 2026-12-11)
 
@@ -160,9 +198,7 @@ ComfyUI, a "use ratings" switch.
 
 Ordered by dependency; each ends releasable.
 
-0. **Spike** (no shipped code): position bias (same options in two orders,
-   compare), logprobs with an image on the vision model, embedding top-20 on a
-   real 100+ line file (does the right option land in the top 20?).
+0. **Spike** (no shipped code): done 2026-12-12, see "Spike results" above.
 1. **pick for ≤ 20 options** (use cases 1 small, 5): AB Wildcard marker
    protection; Prep `markers: pick`; AB Ollama Decide without prefilter;
    Apply weights, seed, fallback, report; example workflow; README section
