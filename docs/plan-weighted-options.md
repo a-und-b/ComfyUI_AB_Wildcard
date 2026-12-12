@@ -238,7 +238,7 @@ inherited: the comment stripper still cuts `#` and `//` inside a marker.
 **AB LLM Prep** — new combo `markers`: `rewrite` (today's behaviour: every
 operation except `pick`; pick markers pass through untouched, so existing
 graphs don't change) · `pick` (only pick markers). A prompt with both kinds runs
-two Prep/Apply pairs in series. For `pick`:
+two Prep/Apply pairs in series, the pick pair first (decision 9). For `pick`:
 - resolves the options: `__file__` via the existing `TagLoader.load_tags`
   (reading files is no network), inline options by `|`;
 - builds one decide request per marker: question, context (scope `full` = rest
