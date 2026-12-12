@@ -85,8 +85,13 @@ node "AB Decide Lab (spike)" installed on dd-machine as
   - 3 (contradiction): 8B separates 12/12 (P(yes) 0.00 vs ≥ 0.996); 2B only
     narrowly (≤ 0.54 vs ≥ 0.61). Reroll with seed+1 works when the check sits
     in the node that expands the template.
-  - 4 (LoRA by style): 4/5 on 2B, 5/5 on 8B from file names alone; the
-    metadata model name helps on a cryptic file name.
+  - 4 (LoRA by style): with LoRA Manager sidecars (`<lora>.metadata.json`:
+    `model_name`, `tags`, trained words, description, `base_model`; 890 of
+    895 LoRAs on dd-machine have one), `[gen pick: loras: MiniMax H3]` lists
+    all 87 LoRAs of that base model; the prefilter kept the right one in the
+    top 20 in 12 of 12 runs, 8B picks it 6/6 (0.8–0.9 s), 2B 4/6. The full
+    description distracts the 2B (one hit gained, one lost); name, tags and
+    trigger words are enough.
   - 5 (briefing): plausible on both.
   - 6 (ratings): only the arithmetic checked, no real ratings.
 - **Speed:** 0.04 s per decide call on 2B, 0.09 s on 8B, model loaded.
@@ -105,6 +110,9 @@ Open after the spike (to decide with Holger, see the report's cards):
   (recommended), or 8B everywhere plus a second knob.
 - A second knob `spread` (temperature on p) after all; the lab node has it
   for trying. Needed only if the 8B weights.
+- Where the floor `(1−λ)/n` goes for lists over 20: recommended only over
+  the 20 prefiltered options. Over all of them, 87 LoRAs at λ = 0.8 draw an
+  arbitrary LoRA on every fifth seed.
 
 ## Decisions (Holger, 2026-12-11)
 
@@ -168,8 +176,11 @@ two Prep/Apply pairs in series. For `pick`:
   (reading files is no network), inline options by `|`;
 - builds one decide request per marker: question, context (scope `full` = rest
   of the prompt with the marker removed, `input` = the `context` input, e.g. a
-  briefing), options. LoRA tags stay visible in the option text (use case 4:
-  the tag name is often the only hint to the style).
+  briefing), options. LoRA tags stay visible in the option text, followed by
+  what the LoRA's sidecar says (name, tags, trigger words); the model reads
+  that text, the drawn option stays the tag as written. A source
+  `loras: <base model>` lists every LoRA whose sidecar `base_model` matches,
+  so a pick never offers a LoRA for another model family.
 - `prompt` output is a JSON string `{"ab_decide": 1, "requests": [...]}`: a
   plain string, so the two packs share no custom type.
 
