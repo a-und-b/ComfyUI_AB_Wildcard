@@ -33,17 +33,7 @@ THUMB = 160
 
 # --- pure logic (pytest reaches it without ComfyUI) ---
 
-FOLDERS_ENV = "AB_IMAGE_FOLDERS"
-
-
-def allowed_roots(output_dir):
-    """Folders besides ComfyUI/input that an absolute path may point into: output, plus AB_IMAGE_FOLDERS.
-
-    The folder reaches the HTTP routes below, so without a limit a ComfyUI started with
-    --listen would show any folder on the machine to anyone on the network.
-    """
-    extra = os.environ.get(FOLDERS_ENV, "").split(os.pathsep)
-    return [output_dir] + [os.path.expanduser(p.strip()) for p in extra if p.strip()]
+FOLDERS_KEY = "ab_image_folders"  # in extra_model_paths.yaml
 
 
 def _inside(path, root):
@@ -71,8 +61,8 @@ def resolve_folder(folder, input_dir, roots=()):
             return path
         raise ValueError(
             f"{NAME}: {path} is outside the folders this node may read (ComfyUI/input, ComfyUI/output). "
-            f"To allow it, set the environment variable {FOLDERS_ENV} to that folder before starting ComfyUI "
-            f"(several separated by {os.pathsep!r}).")
+            f"To allow it, add it under {FOLDERS_KEY} in ComfyUI's extra_model_paths.yaml and restart ComfyUI "
+            "(see Images from a Folder in the README).")
     path = os.path.abspath(os.path.join(base, folder))
     if not _inside(path, base):
         raise ValueError(f"{NAME}: {folder!r} leaves the input folder ({base}). Use an absolute path instead.")
@@ -202,7 +192,8 @@ class ABImageFromFolder(io.ComfyNode):
             inputs=[
                 io.String.Input("folder", default="",
                                 tooltip="Folder inside ComfyUI/input (e.g. shoot_01), or an absolute path inside "
-                                        "input, output or a folder listed in AB_IMAGE_FOLDERS"),
+                                        "input, output or a folder listed under ab_image_folders "
+                                        "in extra_model_paths.yaml"),
                 io.Combo.Input("pick", options=[IN_ORDER, SHUFFLED, RANDOM, SELECTED],
                                tooltip="in order: file 1, 2, 3 …\n"
                                        "shuffled, no repeats: every image once per round, in a shuffled order\n"
@@ -255,8 +246,20 @@ class ABImageFromFolder(io.ComfyNode):
 routes = server.PromptServer.instance.routes
 
 
+# ComfyUI lists the files of every folder in extra_model_paths.yaml (GET /models/<key>), all
+# types unless the key has extensions: only show images there.
+if FOLDERS_KEY in folder_paths.folder_names_and_paths:
+    folder_paths.folder_names_and_paths[FOLDERS_KEY][1].update(p[1:] for p in DEFAULT_MATCH.split(";"))
+
+
 def _roots():
-    return allowed_roots(folder_paths.get_output_directory())
+    """Folders besides ComfyUI/input that an absolute path may point into: output, plus FOLDERS_KEY.
+
+    The folder reaches the HTTP routes below, so without a limit a ComfyUI started with
+    --listen would show any folder on the machine to anyone on the network.
+    """
+    extra = folder_paths.folder_names_and_paths.get(FOLDERS_KEY, ([],))[0]
+    return [folder_paths.get_output_directory(), *extra]
 
 
 def _folder(query):
