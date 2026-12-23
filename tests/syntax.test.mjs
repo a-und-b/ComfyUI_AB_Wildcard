@@ -11,6 +11,16 @@ const diags = (t, known) => tokenize(t, known).diagnostics.map((d) => `${d.sever
 // --- valid constructs ---
 assert.deepEqual(toks("$c = <[color]>"), ["varDef:$c", "assign:=", "tagDelim:<", "tagDelim:[", "tagDelim:]", "tagDelim:>"]);
 assert.deepEqual(toks("a $c.upper b"), ["variable:$c.upper"]);
+assert.deepEqual(toks("I <3 you, __c__ <c>"), ["wildcard:__c__", "angle:<c>"], "< as text");
+assert.deepEqual(toks("I <3 you <c>"), ["angle:<c>"]);
+assert.deepEqual(errs("<[a"), ["Unclosed <[ … ]>@0"]);
+assert.deepEqual(toks("$größe = a\n$größe.upper"), ["varDef:$größe", "assign:=", "variable:$größe.upper"]);
+assert.deepEqual(toks("$c = a\n$c的 $d的"), ["varDef:$c", "assign:=", "variable:$c", "variable:$d的"], "no space behind a name");
+assert.deepEqual(diags("$größe"), ["warning:$größe is never assigned"]);
+assert.equal(completionContext("$grö").query, "grö");
+assert.equal(completionContext("$größe.u").kind, "modifier");
+assert.equal(completionContext("$5"), null);
+assert.deepEqual(variableNames("$größe = a"), ["größe"]);
 assert.deepEqual(toks("__a/b__ __2$$x__"), ["wildcard:__a/b__", "wildcard:__2$$x__"]);
 assert.deepEqual(toks("__~f__ __!2$$f__"), ["wildcardSeq:__~f__", "wildcardSeq:__!2$$f__"]);
 assert.deepEqual(toks("{a|b}"), ["brace:{", "pipe:|", "brace:}"]);

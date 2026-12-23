@@ -364,6 +364,8 @@ Wildcards** after adding files.
 
 **Preview 10 prompts** on the node shows what the next 10 runs would give, without generating anything.
 
+![AB Wildcard with the preview panel: the last run on top, then the prompts of seeds 12 to 17, seed 13 marked as next run](example_workflows/ab-wildcard-preview-panel.png)
+
 - The list follows the seed and its *control after generate*: with `increment` the next seeds, with `randomize` the current seed plus nine random ones, with `fixed` the current seed and the ones after it. **next run** marks the prompt the next run gives.
 - It updates while you type. "7 of 10 different" tells you how much a prompt varies. **10 more** adds the following seeds.
 - **Use seed** sets the seed to that prompt, **Copy** copies the text.
@@ -493,6 +495,8 @@ $color.lower            lowercase
 $color.title            Title Case
 ```
 
+Names can hold any letters, digits and `_`: `$größe` works.
+
 ### Conditional Logic
 
 ```text
@@ -579,7 +583,7 @@ Save files as UTF-8. Older Windows files (ANSI) are read too, with a note in the
 
 ### Tables (.csv)
 
-`__people__` picks one row and sets one variable per column. With the columns `name` and `hair color`, use `$name` and `$hair_color` in the prompt.
+`__people__` picks one row and sets one variable per column. With the columns `name` and `hair color`, use `$name` and `$hair_color` in the prompt. Letters like `ö` stay: `Größe` becomes `$Größe`.
 
 ### YAML Cards (.yaml, .yml)
 
@@ -598,6 +602,8 @@ Card Name:
   Suffix:
     - "appended to prompt"
 ```
+
+Prefix and Suffix can hold syntax too: `"{oil|ink} painting"`, `"__examples/lighting__"`, `"$style"`, `"[if night: moonlight]"` (looks at the whole prompt). They are filled in after the prompt.
 
 ### Global Variables (globals.yaml)
 
