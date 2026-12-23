@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
-import { installHighlighter } from "./ab_highlight.js";
-import { completionContext, completionText, variableNames, loraInsertNames, MODIFIERS } from "./ab_syntax.js";
+import { insert, installHighlighter } from "./ab_highlight.js";
+import { completionContext, completionEdit, insertionText, variableNames, loraInsertNames, MODIFIERS } from "./ab_syntax.js";
 
 // =============================================================================
 // PART 1: AUTOCOMPLETE LOGIC (Enhanced with Fuzzy Search)
@@ -10,7 +10,7 @@ class AutoCompletePopup {
     constructor() {
         this.element = document.createElement("div");
         Object.assign(this.element.style, {
-            position: "absolute",
+            position: "fixed",
             display: "none",
             backgroundColor: "#1e1e1e",
             border: "1px solid #61afef", 
@@ -22,7 +22,8 @@ class AutoCompletePopup {
             fontSize: "13px",
             borderRadius: "4px",
             boxShadow: "0 10px 25px rgba(0,0,0,0.8)",
-            minWidth: "250px"
+            minWidth: "250px",
+            maxWidth: "min(520px, 95vw)"
         });
         document.body.appendChild(this.element);
         
@@ -44,16 +45,23 @@ class AutoCompletePopup {
         });
     }
 
-    show(x, y, options, onSelect) {
+    // anchor: screen rectangle of the token being typed. The list opens below it, or above
+    // when there is more room, and stays inside the window.
+    show(anchor, options, onSelect) {
         this.items = options;
         this.onSelectCallback = onSelect;
         this.selectedIndex = 0; 
         this.visible = true;
 
-        this.element.style.left = x + "px";
-        this.element.style.top = y + "px";
         this.element.style.display = "block";
         this.render();
+
+        const gap = 4, below = innerHeight - anchor.bottom - gap, above = anchor.top - gap;
+        const up = below < Math.min(this.element.scrollHeight, 250) && above > below;
+        this.element.style.maxHeight = Math.min(250, Math.max(80, (up ? above : below) - gap)) + "px";
+        const { offsetWidth: w, offsetHeight: h } = this.element;
+        this.element.style.left = Math.max(gap, Math.min(anchor.left, innerWidth - w - gap)) + "px";
+        this.element.style.top = Math.max(gap, up ? anchor.top - gap - h : anchor.bottom + gap) + "px";
     }
 
     hide() {
@@ -88,7 +96,9 @@ class AutoCompletePopup {
                 cursor: "pointer", padding: "6px 10px",
                 borderBottom: "1px solid #2a2a2a", transition: "background 0.05s"
             });
-            div.onmouseover = () => {
+            // Only a mouse that moves selects: the list may open right under a resting one.
+            div.onmousemove = (e) => {
+                if (!(e.movementX || e.movementY) || this.selectedIndex === index) return;
                 this.selectedIndex = index;
                 this.highlight();   // update styling only, no DOM rebuild
             };
@@ -134,11 +144,11 @@ class AutoCompletePopup {
         this.highlight();
     }
 
+    // false: accepting would change nothing (the name is already typed out)
     triggerSelection() {
-        if (this.visible && this.items[this.selectedIndex] && this.onSelectCallback) {
-            this.onSelectCallback(this.items[this.selectedIndex]);
-            this.hide();
-        }
+        const item = this.visible && this.items[this.selectedIndex];
+        this.hide();
+        return !!item && this.onSelectCallback(item) !== false;
     }
 }
 
@@ -262,7 +272,7 @@ const HELP_HTML = `
                 <table class="umi-table">
                     <tr><td><span class="umi-code">{a|b}</span></td><td>Random choice.</td></tr>
                     <tr><td><span class="umi-code">{5::a|3::b|c}</span></td><td><strong>Weighted:</strong> a=5, b=3, c=1 probability.</td></tr>
-                    <tr><td><span class="umi-code">{2$$a|b|c}</span></td><td>Pick 2 unique.</td></tr>
+                    <tr><td><span class="umi-code">{2$$a|b|c}</span></td><td>Pick 2 unique; weights work here too: <code>{2$$3::a|b|c}</code>.</td></tr>
                     <tr><td><span class="umi-code">{2$$ and $$a|b}</span></td><td>Pick 2, join with " and ".</td></tr>
                     <tr><td><span class="umi-code">{a|{b|c}}</span></td><td><strong>Nesting:</strong> Unlimited depth.</td></tr>
                     <tr><td><span class="umi-code">__*__</span></td><td><strong>Wildcard:</strong> Pick from ANY file.</td></tr>
@@ -273,8 +283,13 @@ const HELP_HTML = `
             <div>
                 <h4 style="margin-top:0">Tools & Logic</h4>
                 <table class="umi-table">
-                    <tr><td><span class="umi-code">$var={...}</span></td><td>Define variable.</td></tr>
-                    <tr><td><span class="umi-code">[if K : A | B]</span></td><td>Logic Gate.</td></tr>
+                    <tr><td><span class="umi-code">$var={...}</span></td><td>Define variable (own line); <code>$var</code> uses it, <code>$var.upper</code> <code>.lower</code> <code>.title</code> <code>.clean</code> change it.</td></tr>
+                    <tr><td><span class="umi-code">[if K : A | B]</span></td><td>A if the word K is in the prompt, else B. Also <code>$var=x</code>, <code>$var!=x</code>, AND, OR, NOT.</td></tr>
+                    <tr><td><span class="umi-code">{~a|b|c}</span></td><td><strong>Step:</strong> one option after the other (seed on <em>increment</em>).</td></tr>
+                    <tr><td><span class="umi-code">{@a|b} {@x|y}</span></td><td><strong>Grid:</strong> every combination once.</td></tr>
+                    <tr><td><span class="umi-code">{!a|b|c}</span></td><td><strong>Deck:</strong> shuffled, each option once before any repeats.</td></tr>
+                    <tr><td><span class="umi-code">__~file__</span></td><td>The same for the lines of a file (<code>~ @ !</code>).</td></tr>
+                    <tr><td><span class="umi-code">[gen spin: text]</span></td><td>A part an LLM rewrites: <strong>AB LLM Prep / Apply</strong>.</td></tr>
                     <tr><td><span class="umi-code">[shuffle: a, b]</span></td><td>Randomize order.</td></tr>
                     <tr><td><span class="umi-code">[clean: a, , b]</span></td><td>Fix bad formatting.</td></tr>
                 </table>
@@ -302,7 +317,7 @@ Green</div>
                 <div class="umi-block">Silk:
   Prompts: ["white hair archer"]
   Tags: [Demihuman]</div>
-                <p style="font-size:12px">Usage: <code>&lt;[Demihuman]&gt;</code> (Picks any entry with 'Demihuman' tag) or <code>&lt;[Silk]&gt;</code>.</p>
+                <p style="font-size:12px">Usage: <code>&lt;[Demihuman]&gt;</code> (picks any entry tagged 'Demihuman') or <code>__Silk__</code> (this card by name).</p>
             </div>
         </div>
     </div>
@@ -343,7 +358,7 @@ function showHelpModal() {
 // Helper: Custom fuzzy search function for client-side filtering
 function getFuzzyMatches(query, allItems) {
     if (!query || query.trim() === "") {
-        return allItems.sort(); 
+        return [...allItems].sort();
     }
     
     const lowerQuery = query.toLowerCase();
@@ -464,26 +479,28 @@ app.registerExtension({
             ta.setSelectionRange(pos + 1, pos + 1);
         }, true);
 
-        // Navigation while the popup is open (capture phase to pre-empt defaults)
+        // Navigation while the popup is open (capture phase to pre-empt defaults).
+        // Only plain keys: Ctrl/Cmd+Enter queues the workflow, Shift+Enter is a new line.
         document.addEventListener("keydown", (e) => {
-            if (!ext.popup.visible) return;
-            if (!resolveTextarea(e.target)) return;
-            if (e.key === "ArrowDown") { e.preventDefault(); ext.popup.navigate(1); }
-            else if (e.key === "ArrowUp") { e.preventDefault(); ext.popup.navigate(-1); }
-            else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); ext.popup.triggerSelection(); }
-            else if (e.key === "Escape") { ext.popup.hide(); }
+            if (!ext.popup.visible || e.isComposing || !resolveTextarea(e.target)) return;
+            const modified = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
+            if (e.key === "Escape") {
+                ext.popup.hide();
+                e.preventDefault(); e.stopImmediatePropagation(); // closes only the popup
+            } else if (e.key === "Enter" || e.key === "Tab") {
+                if (modified) ext.popup.hide();
+                // Name already complete: Enter is a new line, as if there were no popup.
+                else if (ext.popup.triggerSelection() || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); }
+            } else if (!modified && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                e.preventDefault();
+                ext.popup.navigate(e.key === "ArrowDown" ? 1 : -1);
+            }
         }, true);
 
-        // Typing -> show / filter the popup
-        document.addEventListener("keyup", (e) => {
-            if (["ArrowUp", "ArrowDown", "Enter", "Escape", "Tab"].includes(e.key)) return;
-            const inputEl = resolveTextarea(e.target);
-            if (!inputEl) return;
-
-            const cursor = inputEl.selectionStart;
-            const text = inputEl.value;
-            const beforeCursor = text.substring(0, cursor);
-            const ctx = completionContext(beforeCursor);
+        const suggest = (ta) => {
+            const cursor = ta.selectionStart;
+            const text = ta.value;
+            const ctx = cursor === ta.selectionEnd && completionContext(text.slice(0, cursor), text.slice(cursor));
             if (!ctx) { ext.popup.hide(); return; }
 
             const source = ctx.kind === "tag" ? (ext.tags || [])
@@ -494,34 +511,48 @@ app.registerExtension({
             const options = getFuzzyMatches(ctx.query, source);
             if (!options.length) { ext.popup.hide(); return; }
 
-            const rect = inputEl.getBoundingClientRect();
-            const topOffset = rect.top + 20 + (rect.height / 2);
-            ext.popup.show(rect.left + 20, topOffset, options, (selected) => {
-                const completion = completionText(ctx, selected);
-                const prefix = text.substring(0, ctx.start);
-                const suffix = text.substring(cursor);
-                inputEl.value = prefix + completion + suffix;
-                // Sync the widget value: assigning .value does NOT fire "input",
-                // so dispatch it. Both legacy and Vue (v-model) listen to "input".
-                inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-                const newCursorPos = (prefix + completion).length;
-                if (ctx.kind === "lora") {
-                    // Select the strength ("1" before ">") so typing replaces it.
-                    inputEl.setSelectionRange(newCursorPos - 2, newCursorPos - 1);
-                } else {
-                    inputEl.setSelectionRange(newCursorPos, newCursorPos);
-                }
-                inputEl.focus();
+            ext.popup.show(this.highlighter.charRect(ta, ctx.start), options, (selected) => {
+                const edit = completionEdit(ctx, selected);
+                if (text.slice(ctx.start, ctx.end) === edit.text && cursor === ctx.start + edit.to) return false;
+                accepting = true;
+                try { insert(ta, ctx.start, ctx.end, edit.text); } finally { accepting = false; }
+                ta.setSelectionRange(ctx.start + edit.from, ctx.start + edit.to);
             });
+        };
+        let accepting = false; // the insert fires "input" too
+
+        // Typing -> show / filter the popup. Only real typing: the dropdowns and other
+        // scripts send a plain Event, not an InputEvent.
+        document.addEventListener("input", (e) => {
+            if (accepting || !(e instanceof InputEvent)) return;
+            const ta = resolveTextarea(e.target);
+            if (ta && document.activeElement === ta) suggest(ta);
         }, true);
+
+        // The cursor moved: follow it, or close.
+        document.addEventListener("keyup", (e) => {
+            if (!ext.popup.visible || !["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)) return;
+            const ta = resolveTextarea(e.target);
+            if (ta) suggest(ta);
+        }, true);
+        document.addEventListener("focusin", (e) => {
+            const ta = resolveTextarea(e.target);
+            if (ta) ta.__abUsed = true; // its cursor position means something now (dropdowns)
+        });
+        document.addEventListener("focusout", (e) => {
+            // The classic canvas blurs the field on any press outside it, a click on the popup included.
+            if (resolveTextarea(e.target) && !ext.popup.element.matches(":hover")) ext.popup.hide();
+        });
+        // Scrolling or zooming moves the text away from under the popup.
+        document.addEventListener("wheel", (e) => {
+            if (ext.popup.visible && !ext.popup.element.contains(e.target)) ext.popup.hide();
+        }, { capture: true, passive: true });
+        window.addEventListener("resize", () => ext.popup.hide());
 
         // Close on outside click
         document.addEventListener("mousedown", (e) => {
-            if (ext.popup && ext.popup.element && e.target !== ext.popup.element
-                && !ext.popup.element.contains(e.target) && !resolveTextarea(e.target)) {
-                ext.popup.hide();
-            }
-        });
+            if (!ext.popup.element.contains(e.target)) ext.popup.hide();
+        }, true);
     },
 
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
@@ -603,10 +634,9 @@ app.registerExtension({
 
             // ============================================================
             // DROPDOWN PICKERS — click-to-insert alternative to autocomplete.
-            // Two non-serialized combos (Wildcards, Tags). Selecting an entry
-            // appends the matching token to the text widget via the same
-            // input-event sync path the autocomplete uses (works in both
-            // the legacy and Nodes 2.0 renderers).
+            // Non-serialized combos (Wildcards, Tags, LoRAs). Selecting an entry
+            // inserts the matching token at the cursor, the way autocomplete does
+            // (works in both the legacy and Nodes 2.0 renderers).
             // ============================================================
             const ext = app.extensions.find(e => e.name === "a-und-b.ABWildcard.System");
             const WC_PH = "insert…";
@@ -620,15 +650,15 @@ app.registerExtension({
                 return nodeEl?.querySelector("textarea") || null;
             };
 
-            const insertToken = (token) => {
+            // At the cursor, or at the end of a field nobody clicked into yet.
+            // Deferred: the classic menu picks on keydown, and an Enter that finds the field
+            // focused would add a line break behind the token.
+            const insertToken = (token) => setTimeout(() => {
                 const ta = liveTextarea();
                 if (!ta) return;
-                const cur = ta.value || "";
-                const sep = cur.trim().length && !/[\s,]$/.test(cur) ? ", " : "";
-                ta.value = cur + sep + token;
-                // Drives the widget value in both renderers (core listens to input).
-                ta.dispatchEvent(new Event("input", { bubbles: true }));
-            };
+                const at = ta.__abUsed ? ta.selectionEnd : ta.value.length;
+                insert(ta, at, at, insertionText(ta.value.slice(0, at), ta.value.slice(at), token));
+            });
 
             const wcWidget = self.addWidget("combo", "Wildcards", WC_PH, (v) => {
                 if (v && v !== WC_PH) insertToken(`__${v}__`);

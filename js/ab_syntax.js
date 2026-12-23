@@ -44,6 +44,15 @@ function sticky(re, text, at) {
   return re.exec(text);
 }
 
+// Position of the "]" that closes a block opened before `from`, "[" inside counted; -1 without one.
+function closingBracket(text, from) {
+  for (let i = from, depth = 0; i < text.length; i++) {
+    if (text[i] === "[") depth++;
+    else if (text[i] === "]" && depth-- === 0) return i;
+  }
+  return -1;
+}
+
 // known (optional, from /ab_wildcard/wildcards): { wildcards, tags, globals } as
 // arrays or Sets of names. Without it the "unknown name" and "unset variable"
 // rules stay silent about what only the server can know.
@@ -88,13 +97,19 @@ export function tokenize(text, known = null) {
       let m = sticky(COUNT_RE, text, at);
       if (m) {
         frame.low = parseInt(m[0], 10);
-        add("count", at, at + m[0].length); return at + m[0].length;
+        add("count", at, at + m[0].length); at += m[0].length;
+      } else if ((m = sticky(PROB_RE, text, at))) {
+        frame.canPick = true;
+        add("prob", at, at + m[0].length); return at + m[0].length;
       }
-      m = sticky(PROB_RE, text, at);
-      if (m) { add("prob", at, at + m[0].length); return at + m[0].length; }
     }
     const w = sticky(WEIGHT_RE, text, at);
-    if (w) { add("weight", at, at + w[0].length); at += w[0].length; }
+    const block = stack[stack.length - 1];
+    if (w) {
+      if (block.mode) warn(at, at + w[0].length, `A weight has no effect in {${block.mode}…}: the options go by turn`);
+      add("weight", at, at + w[0].length); at += w[0].length;
+    }
+    if (!w || parseFloat(w[0]) > 0) block.canPick = true;
     return at;
   }
 
@@ -124,6 +139,7 @@ export function tokenize(text, known = null) {
   function checkBlock(block, close) {
     const body = text.slice(block.start + 1, close);
     if (!body.trim()) { warn(block.start, close + 1, "Empty {} has no options"); return; }
+    if (!block.canPick) warn(block.start, close + 1, "All weights are 0: nothing is picked");
     if (block.low !== null && block.low > block.options) {
       warn(block.start, close + 1, `Count ${block.low} is larger than the ${block.options} option(s)`);
     }
@@ -234,7 +250,7 @@ export function tokenize(text, known = null) {
     if (ch === "[") {
       let m = sticky(IF_RE, text, i);
       if (m) {
-        stack.push({ kind: "if", start: i, head: true });
+        stack.push({ kind: "if", start: i, head: true, end: closingBracket(text, i + 3) });
         add("ifKw", i, i + 3);
         i += 3; continue;
       }
@@ -268,8 +284,9 @@ export function tokenize(text, known = null) {
       let k = stack.length - 1;
       while (k >= 0 && stack[k].kind === "brace") k--;
       if (k < 0) { i++; continue; } // a plain "]" in prose
-      for (let j = stack.length - 1; j > k; j--) error(stack[j].start, stack[j].start + 1, unclosedMsg(stack[j]));
       const frame = stack[k];
+      if (frame.kind === "if" && frame.end > i) { i++; continue; } // closes a "[" inside the branch
+      for (let j = stack.length - 1; j > k; j--) error(stack[j].start, stack[j].start + 1, unclosedMsg(stack[j]));
       if (frame.kind === "if" && !frame.colon) error(frame.start, frame.start + 3, "[if needs a ':' after the condition");
       add(frame.kind === "if" ? "ifKw" : "fn", i, i + 1);
       stack.length = k;
@@ -396,32 +413,82 @@ export function loraInsertNames(files) {
 
 export const MODIFIERS = ["clean", "upper", "lower", "title"];
 
-// What is the user typing at the end of `before` (the text up to the cursor)?
-// -> { kind: "modifier" | "variable" | "tag" | "wildcard" | "lora", query, start, opener } or null.
-// opener is "." for modifiers, "$" for variables, "<[" for tags, "__" or "<" for wildcards,
-// "<lora:" for LoRAs (also typed as <lyco:).
+// What stands before a wildcard name inside its token, in the engine's order: a seed
+// (#7$$), or a sequence mode (~ @ !) and/or a count (2$$, 1-3$$).
+const NAME_HEAD_RE = /^(?:#[0-9|]+\$\$|[~@!]?(?:(?:\d+|\d*-\d*)\$\$)?)/;
+const LETTER = "[\\p{L}\\p{N}_]";
+const re = (src) => new RegExp(src, "iu");
+
+// What is the user typing at the cursor? `before` / `after`: the text on either side of it.
+// -> { kind: "modifier" | "variable" | "tag" | "wildcard" | "lora", query, start, end, head, tail }
+// or null. [start, end) is what accepting replaces; the suggestion goes between head and tail.
+// `end` is behind the cursor when the token already goes on there, so nothing is doubled.
 // Modifiers open from the first letter after the dot (a sentence-ending "$a." stays quiet).
 // `{2$$` and "$5" are not variables; "a < b" is not a wildcard.
-export function completionContext(before) {
-  let m = /<(?:lora|lyco):([^<>:\n]*)$/i.exec(before);
-  if (m) return { kind: "lora", query: m[1].trimStart(), start: m.index, opener: "<lora:" };
-  m = /\$[A-Za-z0-9_]+(?:\.[A-Za-z_]+)*(\.)([A-Za-z_]+)$/.exec(before);
-  if (m) return { kind: "modifier", query: m[2], start: m.index + m[0].length - m[2].length - 1, opener: "." };
-  m = /(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)?$/.exec(before);
-  if (m) return { kind: "variable", query: m[1] || "", start: m.index, opener: "$" };
-  m = /(__|<\[)([\w\/\-\s]*)$/.exec(before);
-  if (m) return { kind: m[1] === "<[" ? "tag" : "wildcard", query: m[2], start: m.index, opener: m[1] };
-  m = /<(\w[\w\/\-]*)$/.exec(before);
-  if (m) return { kind: "wildcard", query: m[1], start: m.index, opener: "<" };
+export function completionContext(before, after = "") {
+  const from = before.lastIndexOf("\n") + 1;
+  const line = before.slice(from);
+  const rest = after.split("\n", 1)[0];
+  const at = before.length;
+  const make = (kind, query, index, eaten, head, tail = "") =>
+    ({ kind, query, start: from + index, end: at + eaten, head, tail });
+  const ahead = (pattern) => re("^" + pattern).exec(rest)?.[0].length ?? 0;
+
+  let m = /<(?:lora|lyco):([^<>:]*)$/i.exec(line);
+  if (m) {
+    const name = ahead("[^<>:]*(?=[:>])"); // the tag goes on: keep its strength
+    return make("lora", m[1].trimStart(), m.index, name, "<lora:", /^[:>]/.test(rest.slice(name)) ? "" : ":1>");
+  }
+  m = /\$[A-Za-z0-9_]+(?:\.[A-Za-z_]+)*(\.)([A-Za-z_]+)$/.exec(line);
+  if (m) return make("modifier", m[2], line.length - m[2].length - 1, ahead("[A-Za-z_]*"), ".");
+  m = /(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)?$/.exec(line);
+  if (m) return make("variable", m[1] || "", m.index, m[1] ? ahead("[A-Za-z0-9_]*") : 0, "$");
+
+  // <[tag AND other]>: the term at the cursor
+  m = /<\[([^\[\]<>]*)$/.exec(line);
+  if (m) {
+    const term = /^(?:.*(?:\b(?:AND|OR|NOT|XOR)\s+|--|[(),]))?\s*(.*)$/i.exec(m[1])[1];
+    if (/[$=]/.test(term)) return null;
+    const open = (m[1].match(/\(/g) || []).length > (m[1].match(/\)/g) || []).length;
+    const closed = /^[^\[\]<>]*\]/.test(rest);
+    return make("tag", term, line.length - term.length, term ? ahead(`(?:${LETTER}|-)*`) : 0, "", closed || open ? "" : "]>");
+  }
+
+  // __name__: the last "__" that no other "__" closes
+  const plain = line.replace(LORA_RE, (tag) => " ".repeat(tag.length)); // a file name may hold "__"
+  let open = plain.indexOf("__");
+  for (let close; open >= 0 && (close = plain.indexOf("__", open + 2)) >= 0;) open = plain.indexOf("__", close + 2);
+  if (open >= 0) {
+    const inner = line.slice(open + 2), head = NAME_HEAD_RE.exec(inner)[0];
+    const query = inner.slice(head.length);
+    if (/[<>{}|$\[\]\n]/.test(query)) return null;
+    // Already closed behind the cursor ("__co|lors__", "__Fire| Mage__")? But the "__" in
+    // "__co|__moods__" and "__co| and __moods__" starts the next token.
+    const eaten = ahead("(?:[^_<>{}|$\\[\\],]|_(?!_))*__(?![\\p{L}\\p{N}~@!#])")
+      || (ahead(`__${LETTER}[^\\s]*?__`) ? 0 : ahead("(?:[\\p{L}\\p{N}/-]|_(?!_))*__"));
+    return make("wildcard", query, open, eaten, "__" + head, "__");
+  }
+
+  m = re(`<(#[0-9|]+\\$\\$|[~@!]?(?:\\d+|\\d*-\\d*)\\$\\$|[~@!])?(${LETTER}(?:${LETTER}|[/-])*)?$`).exec(line);
+  if (m && (m[1] || m[2])) {
+    return make("wildcard", m[2] || "", m.index, ahead(`(?:${LETTER}|[/-])*>`), "<" + (m[1] || ""), ">");
+  }
   return null;
 }
 
-// The text that replaces [start, cursor) when `name` is accepted.
-export function completionText(ctx, name) {
-  if (ctx.kind === "tag") return `<[${name}]>`;
-  if (ctx.kind === "wildcard") return ctx.opener === "<" ? `<${name}>` : `__${name}__`;
-  if (ctx.kind === "lora") return `<lora:${name}:1>`;
-  return ctx.opener + name; // "$name" or ".modifier"
+// Accepting `name`: what replaces [start, end) and where the selection goes, relative to `start`.
+export function completionEdit(ctx, name) {
+  const text = ctx.head + name + ctx.tail;
+  // A new LoRA tag: select the strength ("1" before ">") so typing replaces it.
+  if (ctx.kind === "lora" && ctx.tail) return { text, from: text.length - 2, to: text.length - 1 };
+  return { text, from: text.length, to: text.length };
+}
+
+// A token from a dropdown at the cursor: ", " is added where it would touch other words.
+export function insertionText(before, after, token) {
+  const pre = /\S/.test(before) && !/[\s,{|(\[:=]$/.test(before) ? ", " : "";
+  const post = after && !/^[\s,}|)\]:]/.test(after) ? ", " : "";
+  return pre + token + post;
 }
 
 // Variable names for the popup: globals plus every `$name =` in the field,

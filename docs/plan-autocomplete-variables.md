@@ -46,11 +46,11 @@ Agreed with Holger:
 
 ## Not in scope
 
-- Seeded and counted forms: `__2$$co`, `<#7$$co>`, `__~co`. The current `__`
+- (Done in 1.14.0) Seeded and counted forms: `__2$$co`, `<#7$$co>`, `__~co`. The current `__`
   trigger does not cover them either; one rule for all of them is a later unit.
 - Variables set by CSV wildcards or cards (the frontend cannot see them;
   same limit as the diagnostics).
-- Popup look, positioning at the caret, the 50-item limit, the fuzzy matcher.
+- Popup look, positioning at the caret (done in 1.14.0), the 50-item limit, the fuzzy matcher.
 - Any change to `nodes.py` or the endpoint.
 
 ## Steps

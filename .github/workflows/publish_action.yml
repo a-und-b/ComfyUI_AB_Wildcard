@@ -30,6 +30,8 @@ jobs:
           else
             echo "No tests/ directory found, skipping pytest."
           fi
+      - name: Run frontend tests
+        run: node tests/syntax.test.mjs
 
   publish-node:
     name: Publish Custom Node to registry
