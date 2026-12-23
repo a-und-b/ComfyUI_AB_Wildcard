@@ -651,12 +651,14 @@ app.registerExtension({
             };
 
             // At the cursor, or at the end of a field nobody clicked into yet.
-            const insertToken = (token) => {
+            // Deferred: the classic menu picks on keydown, and an Enter that finds the field
+            // focused would add a line break behind the token.
+            const insertToken = (token) => setTimeout(() => {
                 const ta = liveTextarea();
                 if (!ta) return;
                 const at = ta.__abUsed ? ta.selectionEnd : ta.value.length;
                 insert(ta, at, at, insertionText(ta.value.slice(0, at), ta.value.slice(at), token));
-            };
+            });
 
             const wcWidget = self.addWidget("combo", "Wildcards", WC_PH, (v) => {
                 if (v && v !== WC_PH) insertToken(`__${v}__`);
