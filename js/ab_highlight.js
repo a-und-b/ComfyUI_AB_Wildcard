@@ -101,6 +101,13 @@ export function render(text, { tokens, diagnostics, matches = [], current = -1 }
   return html + "\n"; // trailing newline keeps the last empty line scrollable like the textarea
 }
 
+// Through execCommand so native undo survives and the field fires "input" (widget sync).
+export function insert(t, start, end, text) {
+  t.focus({ preventScroll: true });
+  t.setSelectionRange(start, end);
+  document.execCommand("insertText", false, text);
+}
+
 export function installHighlighter({ resolveTextarea, getKnown, search }) {
   if (!document.getElementById("ab-hl-style")) {
     const st = document.createElement("style");
@@ -258,13 +265,6 @@ export function installHighlighter({ resolveTextarea, getKnown, search }) {
     schedule(t);
   }
 
-  // Through execCommand so native undo survives and the field fires "input" (widget sync).
-  function insert(t, start, end, text) {
-    t.focus({ preventScroll: true });
-    t.setSelectionRange(start, end);
-    document.execCommand("insertText", false, text);
-  }
-
   function replaceOne(t, text) {
     const f = t.__abFind, m = f?.matches[f.current];
     if (!m) return;
@@ -368,6 +368,19 @@ export function installHighlighter({ resolveTextarea, getKnown, search }) {
   scan();
 
   return {
+    // Where character `pos` is on screen (canvas zoom included), from the mirror's copy of the text.
+    charRect(t, pos) {
+      if (!t.__abMirror?.isConnected) attach(t);
+      paint(t);
+      const walker = document.createTreeWalker(t.__abMirror, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(), at = 0; n; at += n.length, n = walker.nextNode()) {
+        if (pos >= at + n.length) continue;
+        const r = document.createRange();
+        r.setStart(n, pos - at); r.setEnd(n, pos - at + 1);
+        return r.getClientRects()[0] || r.getBoundingClientRect();
+      }
+      return t.getBoundingClientRect();
+    },
     // Known names changed (refresh button, first fetch): repaint every attached textarea.
     repaintAll() {
       document.documentElement.classList.toggle("ab-hl-light", isLight());

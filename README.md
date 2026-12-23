@@ -340,9 +340,11 @@ Two ways to insert tokens without memorizing names:
   wildcards/card titles, `<[` for tags, `$` for variables (`globals.yaml` names plus every
   `$name = …` in the field, wherever it is defined) and `$name.c` (first letter after the dot) for the modifiers
   `clean`, `upper`, `lower`, `title`, and `<lora:` for LoRA files.
-  Navigate with arrow keys, accept with **Tab/Enter or mouse click**.
+  It also works behind a mode or count (`__~co`, `__2$$co`, `<#7$$co`) and for every tag of a query (`<[mage AND fi`).
+  Navigate with arrow keys, accept with **Tab/Enter or mouse click**, close with **Esc**. One Cmd/Ctrl+Z takes a completion back.
+  Inside an existing token only the name is replaced. Ctrl/Cmd+Enter still queues the workflow while the list is open.
 - **Dropdowns** — the node's **Wildcards**, **Tags** and **LoRAs** combos insert the
-  matching token (`__name__` / `<[tag]>` / `<lora:name:1>`) on selection.
+  matching token (`__name__` / `<[tag]>` / `<lora:name:1>`) at the cursor, or at the end if you haven't clicked into the field yet.
 
 Works in both the classic and **Nodes 2.0 (Vue)** renderer. Use **Refresh
 Wildcards** after adding files.

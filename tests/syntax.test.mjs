@@ -1,7 +1,7 @@
 // Run: node tests/syntax.test.mjs   (plain assert, no framework)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { tokenize, completionContext, completionText, variableNames, findMatches, replaceAll,
+import { tokenize, completionContext, completionEdit, insertionText, variableNames, findMatches, replaceAll,
   parseLoraSpec, loraMatches, loraInsertNames } from "../js/ab_syntax.js";
 
 const toks = (t) => tokenize(t).tokens.map((k) => `${k.type}:${t.slice(k.start, k.end)}`);
@@ -117,22 +117,65 @@ assert.equal(ctx("<lora:x"), "lora:x");
 assert.equal(ctx("<LoRA:"), "lora:");
 assert.equal(ctx("<lyco:sub/my st"), "lora:sub/my st");
 assert.equal(ctx("<lora:x:0."), null, "typing the strength closes the popup");
-assert.equal(completionText(completionContext("a <lora:an"), "anime"), "<lora:anime:1>");
 assert.equal(ctx("<[co"), "tag:co");
 assert.equal(ctx("__co"), "wildcard:co");
 assert.equal(ctx("$color.cl"), "modifier:cl");
 assert.equal(ctx("costs $color."), null);
 assert.equal(ctx("$color.upper.ti"), "modifier:ti");
 assert.equal(ctx("plain text"), null);
-{
-  const t = "a $color.cl";
-  const c = completionContext(t);
-  assert.equal(t.slice(0, c.start) + completionText(c, "clean"), "a $color.clean");
-  assert.equal(completionText(completionContext("x <co"), "colors"), "<colors>");
-  assert.equal(completionText(completionContext("x __co"), "colors"), "__colors__");
-  assert.equal(completionText(completionContext("x <[co"), "red"), "<[red]>");
-  assert.equal(completionText(completionContext("x $c"), "color"), "$color");
-}
+assert.equal(ctx("a __colors__"), null, "a closed token");
+assert.equal(ctx("a __colors__ dress"), null);
+assert.equal(ctx("a __colors__ __mo"), "wildcard:mo");
+assert.equal(ctx("__2$$co"), "wildcard:co");
+assert.equal(ctx("__~co"), "wildcard:co");
+assert.equal(ctx("__~2$$"), "wildcard:");
+assert.equal(ctx("<#7$$co"), "wildcard:co");
+assert.equal(ctx("__grü"), "wildcard:grü");
+assert.equal(ctx("<lora:my__style:1> __co"), "wildcard:co");
+assert.equal(ctx("<[mage AND fi"), "tag:fi");
+assert.equal(ctx("<[(mage OR "), "tag:");
+assert.equal(ctx("<[mage]> x"), null);
+assert.equal(ctx("<[ $a and sh"), "tag:sh");
+assert.equal(ctx("__open\nnext line"), null);
+
+// "|" is the cursor (before) and the new selection (after accepting)
+const accept = (t, name) => {
+  const at = t.indexOf("¦"), text = t.replace("¦", "");
+  const c = completionContext(text.slice(0, at), text.slice(at));
+  const e = completionEdit(c, name);
+  const out = text.slice(0, c.start) + e.text + text.slice(c.end), from = c.start + e.from, to = c.start + e.to;
+  return out.slice(0, from) + "¦" + (to > from ? out.slice(from, to) + "¦" : "") + out.slice(to);
+};
+for (const [typed, name, want] of [
+  ["a $color.cl¦", "clean", "a $color.clean¦"],
+  ["x <co¦", "colors", "x <colors>¦"],
+  ["x __co¦", "colors", "x __colors__¦"],
+  ["x $c¦ y", "color", "x $color¦ y"],
+  ["$co¦lor y", "colour", "$colour¦ y"],
+  ["__~co¦", "colors", "__~colors__¦"],
+  ["__2$$co¦", "colors", "__2$$colors__¦"],
+  ["<#7$$co¦", "colors", "<#7$$colors>¦"],
+  // the token already goes on behind the cursor
+  ["a __co¦__ dress", "colors", "a __colors__¦ dress"],
+  ["a __co¦lors__ dress", "colours", "a __colours__¦ dress"],
+  ["__Fire¦ Mage__, x", "Fire Mage", "__Fire Mage__¦, x"],
+  ["__co¦ and __moods__", "colors", "__colors__¦ and __moods__"],
+  ["__co¦__moods__", "colors", "__colors__¦__moods__"],
+  ["<co¦>", "colors", "<colors>¦"],
+  ["x <[co¦", "red", "x <[red]>¦"],
+  ["<[ma¦]>", "mage", "<[mage¦]>"],
+  ["<[mage AND fi¦", "fire", "<[mage AND fire]>¦"],
+  ["<[mage AND fi¦]>", "fire", "<[mage AND fire¦]>"],
+  ["<[(mage OR fi¦", "fire", "<[(mage OR fire¦"],
+  ["<[ma¦ AND fire]>", "mage", "<[mage¦ AND fire]>"],
+  ["a <lora:an¦", "anime", "a <lora:anime:¦1¦>"],
+  ["a <lora:an¦ime:0.8>", "anime2", "a <lora:anime2¦:0.8>"],
+]) assert.equal(accept(typed, name), want, typed);
+
+assert.equal(insertionText("a car", "", "__x__"), ", __x__");
+assert.equal(insertionText("a car, ", "red", "__x__"), "__x__, ");
+assert.equal(insertionText("{", "|b}", "__x__"), "__x__");
+assert.equal(insertionText("", "", "__x__"), "__x__");
 assert.deepEqual(variableNames("a $late\n$late = {x}\n$Late = y", ["quality"]), ["quality", "late"]);
 assert.deepEqual(variableNames("# $x = 1\n$y = 2"), ["y"]);
 

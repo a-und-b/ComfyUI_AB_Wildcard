@@ -2,7 +2,7 @@
 
 ## 1.14.0
 
-A bug-fix release for AB Wildcard. **Some saved prompts give a different result for the same seed**, because these picks were wrong or not reproducible before:
+Bug fixes and a better autocomplete for AB Wildcard. **Some saved prompts give a different result for the same seed**, because these picks were wrong or not reproducible before:
 
 - **Folder order.** The order of the wildcard folders was random per ComfyUI start, so the same seed could give another prompt after a restart (`__*__`, `<[tag]>`, a file or global that exists in several folders). It is fixed now, and your own files win over the pack's examples.
 - **`[if word : …]`** finds whole words only (`red` no longer matches "covered") and no longer finds its word inside other `[if …]` blocks.
@@ -20,6 +20,17 @@ A bug-fix release for AB Wildcard. **Some saved prompts give a different result 
 - No more crashes on `{0::a|0::b}`, `{well-known$$a|b}`, `<#7>`, uneven CSV rows, or files that are not UTF-8.
 - One card with a number as tag or empty `Tags:` hid the cards after it. Field names work in any case (`prompts:`), and a single text works in place of a list.
 - Several leftover commas in a row are tidied up.
+
+### Autocomplete
+
+- The list opens at the token you type instead of the middle of the field, and stays inside the window.
+- Ctrl/Cmd+Enter queues the workflow and Shift+Enter makes a new line while the list is open. Enter behind a name that is already complete is a new line too.
+- Cmd/Ctrl+Z takes a completion back.
+- Completing inside an existing token replaces the name instead of doubling the end (`__colors____`, `<[mage]>]>`). The strength of an existing LoRA tag stays.
+- Suggestions also appear after `__~`, `__2$$` and `<#7$$`, for every tag of a `<[a AND b]>` query, and for names with umlauts.
+- A resting mouse pointer no longer changes the selected suggestion.
+- The Wildcards, Tags and LoRAs dropdowns insert at the cursor instead of the end.
+- The guide in the node's right-click menu covers sequences, conditions and `[gen …]`.
 
 ### New
 
