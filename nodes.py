@@ -1,10 +1,13 @@
+import asyncio
+import csv
+import fnmatch
 import hashlib
+import io
 import os
 import random
 import re
+import threading
 import yaml
-import csv
-import fnmatch
 import folder_paths
 import server
 from aiohttp import web
@@ -21,6 +24,19 @@ GLOBAL_CACHE = {}
 # Persist the card index across generations
 GLOBAL_INDEX = {'built': False, 'files': set(), 'entries': {}}
 ALL_KEY = 'all_files_index'
+# Parsed YAML files: path -> ((mtime_ns, size), data, {lower-cased key path: lines})
+YAML_CACHE = {}
+# The HTTP routes read wildcards in a worker thread while a prompt may be expanding.
+CACHE_LOCK = threading.RLock()
+
+YAML_EXTENSIONS = ('.yaml', '.yml')
+WILDCARD_EXTENSIONS = ('.txt', '.csv') + YAML_EXTENSIONS
+
+def clear_caches():
+    """Forget cached file contents and the card index."""
+    with CACHE_LOCK:
+        GLOBAL_CACHE.clear()
+        GLOBAL_INDEX.update(built=False, files=set(), entries={})
 
 # ==============================================================================
 # HELPER FUNCTIONS
@@ -43,8 +59,15 @@ def csv_row_to_assignments(row):
     The variable parser is line-anchored and a value runs to end of line, so the
     block is wrapped in newlines: text before the token must not hide the first
     assignment, text after it must not be swallowed by the last one.
+    A column title that is no variable name is made one ("hair color" -> $hair_color).
+    Cells missing in a short row are empty; cells beyond the header are ignored.
     """
-    return "\n" + "\n".join(f"${k.strip()}={v.strip()}" for k, v in row.items()) + "\n"
+    lines = []
+    for title, value in row.items():
+        name = re.sub(r'[^A-Za-z0-9_]+', '_', (title or "").strip()).strip('_')
+        if name:
+            lines.append(f"${name}={' '.join((value or '').split())}")
+    return "\n" + "\n".join(lines) + "\n"
 
 def strip_inline_comment(text):
     """Drop '#' comments line by line; '$name=value' lines keep any '#' in the value."""
@@ -61,6 +84,58 @@ def strip_inline_comment(text):
     joined = '\n'.join(out)
     # An assignment block keeps its wrapping newlines (see csv_row_to_assignments).
     return joined if has_assign else joined.strip()
+
+def read_text(path):
+    """A wildcard file as text: UTF-8 (with or without BOM), UTF-16 with BOM, else Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", "replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            print(f"[AB Wildcard] {path} is not UTF-8, read as Windows-1252. Save it as UTF-8 to be safe.")
+            text = data.decode("cp1252", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+def as_list(value):
+    """A YAML value as a list of texts: a single text counts as one entry, empty entries drop out."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        value = [value]
+    return [str(v) for v in value if v is not None and str(v).strip()]
+
+def flatten_yaml(data, prefix=""):
+    """Nested YAML -> {'path/to/key': [lines]}."""
+    results = {}
+    if isinstance(data, dict):
+        for k, v in data.items():
+            key = str(k).strip()
+            results.update(flatten_yaml(v, f"{prefix}/{key}" if prefix else key))
+    elif isinstance(data, list):
+        results[prefix] = [str(x) for x in data if x is not None]
+    elif data is not None:
+        results[prefix] = [str(data)]
+    return results
+
+def load_yaml(path):
+    """(data, flat) of a YAML file, parsed once until it changes. flat has lower-cased keys."""
+    st = os.stat(path)
+    stamp = (st.st_mtime_ns, st.st_size)
+    hit = YAML_CACHE.get(path)
+    if hit is None or hit[0] != stamp:
+        try:
+            data = yaml.load(read_text(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        except (yaml.YAMLError, ValueError) as e:  # ValueError: an impossible date
+            print(f"[AB Wildcard] {path} is not valid YAML and is skipped: {e}")
+            data = None
+        flat = {}
+        for k, v in flatten_yaml(data).items():
+            flat.setdefault(k.lower(), v)
+        hit = YAML_CACHE[path] = (stamp, data, flat)
+    return hit[1], hit[2]
 
 def read_file_lines(file):
     f_lines = file.read().splitlines()
@@ -80,18 +155,85 @@ def parse_wildcard_range(range_str, num_variants):
     if range_str is None:
         return 1, 1
     
-    if "-" in range_str:
-        parts = range_str.split("-")
-        if len(parts) == 2:
-            start = int(parts[0]) if parts[0] else 1
-            end = int(parts[1]) if parts[1] else num_variants
-            return min(start, end), max(start, end)
-    
     try:
+        if "-" in range_str:
+            start, end = (p.strip() for p in range_str.split("-"))
+            start = int(start) if start else 1
+            end = int(end) if end else num_variants
+            return min(start, end), max(start, end)
         val = int(range_str)
         return val, val
-    except:
+    except ValueError:  # not a number: "well-known"
         return 1, 1
+
+def if_blocks(text):
+    """Outermost [if …] blocks: [(start, end, condition, true text, false text)].
+
+    Brackets inside a branch are counted, so it may hold [gen …], <[tag]> or another
+    [if …]. The first | outside of them starts the false text. Without a ":" or a
+    closing "]" it is no block and stays as typed.
+    """
+    out, pos = [], 0
+    while True:
+        m = IF_HEAD_RE.search(text, pos)
+        if not m:
+            return out
+        depth, bar, i = 0, None, m.end()
+        while i < len(text):
+            c = text[i]
+            if c == '[':
+                depth += 1
+            elif c == ']':
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == '|' and depth == 0 and bar is None:
+                bar = i
+            i += 1
+        if i == len(text):  # a stray "[" in a branch: end at the first "]" instead
+            i = text.find(']', m.end())
+            if i < 0 or IF_HEAD_RE.search(text, m.end(), i):
+                pos = m.end()
+                continue
+            bar = text.find('|', m.end(), i)
+            bar = None if bar < 0 else bar
+        yes = text[m.end():i if bar is None else bar]
+        no = "" if bar is None else text[bar + 1:i].lstrip()
+        out.append((m.start(), i + 1, m.group(1).strip(), yes if bar is None else yes.rstrip(), no))
+        pos = i + 1
+
+IF_HEAD_RE = re.compile(r'\[if\s+([^:|\[\]]+?)\s*:\s*', re.IGNORECASE)
+
+def split_options(text):
+    """Split at |, except inside an [if … | …] block."""
+    if '[' not in text:
+        return text.split('|')
+    parts, pos, last = [], 0, 0
+    spans = [(b[0], b[1]) for b in if_blocks(text)] + [(len(text), len(text))]
+    for start, end in spans:
+        for i in range(pos, start):
+            if text[i] == '|':
+                parts.append(text[last:i])
+                last = i + 1
+        pos = end
+    return parts + [text[last:]]
+
+WEIGHT_RE = re.compile(r'\s*(\d+(?:\.\d*)?|\.\d+)\s*::')
+
+def split_weight(option):
+    """'3::red' -> (3.0, 'red'); an option without a weight has weight 1."""
+    m = WEIGHT_RE.match(option)
+    return (float(m.group(1)), option[m.end():].strip()) if m else (1.0, option.strip())
+
+# --- markers inside the text while a prompt expands -----------------------------------
+# Private-use characters, never in the output:
+#   \ue000<n>\ue001  behind the text of a picked card: which card it came from
+#   \ue002<n>\ue003  behind "{!": which deck it is, before anything inside it was resolved
+CARD_MARK_RE = re.compile('\ue000(\\d+)\ue001')
+DECK_MARK_RE = re.compile('\ue002(\\d+)\ue003')
+
+def strip_marks(text):
+    return DECK_MARK_RE.sub('', CARD_MARK_RE.sub('', text))
 
 class SequenceContext:
     """Ordered (non-random) picks for one node run, all derived from the seed.
@@ -116,6 +258,33 @@ class SequenceContext:
         except (TypeError, ValueError):
             self.seed = 0
         self.stride = 1
+        self.decks = []
+
+    def tag_decks(self, text):
+        """Mark every {!…} with its text as typed. That text is the deck's identity: with
+        a choice or wildcard inside, the resolved text differs from run to run, and each
+        run would shuffle a different deck."""
+        if '{!' not in text:
+            return text
+        out, pos = [], 0
+        for m in re.finditer(r'\{!(?!\ue002)', text):
+            depth, end = 0, None
+            for i in range(m.start(), len(text)):
+                depth += (text[i] == '{') - (text[i] == '}')
+                if depth == 0:
+                    end = i
+                    break
+            if end is None:
+                continue
+            self.decks.append(strip_marks(text[m.end():end]))
+            out += [text[pos:m.end()], f"\ue002{len(self.decks) - 1}\ue003"]
+            pos = m.end()
+        return "".join(out + [text[pos:]])
+
+    def deck_salt(self, content):
+        """({!…} content without its mark, the text it was typed as)."""
+        m = DECK_MARK_RE.match(content)
+        return (content[m.end():], self.decks[int(m.group(1))]) if m else (content, content)
 
     def step(self, n):
         return self.seed % n if n > 0 else 0
@@ -167,6 +336,9 @@ def process_wildcard_range(tag, lines):
     if tag.startswith('#'):
         return None
     
+    if isinstance(lines[0], dict):  # csv: each column is one variable, so one row
+        return csv_row_to_assignments(random.choice(lines))
+
     if "$$" not in tag:
         selected = random.choice(lines)
         if '#' in selected:
@@ -195,11 +367,11 @@ _LAST_FINGERPRINT = None
 def wildcard_fingerprint():
     """Hash of every wildcard file's path, size and mtime (what TagLoader reads)."""
     h = hashlib.sha1()
-    for location in sorted(get_all_wildcard_paths()):
+    for location in get_all_wildcard_paths():
         for root, dirs, files in os.walk(location):
             dirs.sort()
             for name in sorted(files):
-                if not name.lower().endswith(('.txt', '.yaml', '.csv')):
+                if not name.lower().endswith(WILDCARD_EXTENSIONS):
                     continue
                 path = os.path.join(root, name)
                 try:
@@ -212,44 +384,31 @@ def wildcard_fingerprint():
 def drop_stale_caches():
     """Forget cached file contents and the card index once a wildcard file changed on disk."""
     global _LAST_FINGERPRINT
-    current = wildcard_fingerprint()
-    if _LAST_FINGERPRINT is not None and current != _LAST_FINGERPRINT:
-        GLOBAL_CACHE.clear()
-        GLOBAL_INDEX.update(built=False, files=set(), entries={})
-    _LAST_FINGERPRINT = current
+    with CACHE_LOCK:
+        current = wildcard_fingerprint()
+        if current != _LAST_FINGERPRINT:
+            clear_caches()
+        _LAST_FINGERPRINT = current
 
 def get_all_wildcard_paths():
+    """Existing wildcard folders, in a fixed order. A later folder wins over an earlier one
+    when both have the same file or global, so your own files win over the pack's examples.
     """
-    Returns a list of all valid wildcard directory paths.
-    """
-    paths = set()
-    
-    # 1. Internal Umi Folder
-    internal_path = os.path.join(os.path.dirname(__file__), "wildcards")
-    if os.path.exists(internal_path):
-        paths.add(internal_path)
-    
-    # 2. ComfyUI/wildcards (Root)
-    root_wildcards = os.path.join(folder_paths.base_path, "wildcards")
-    if os.path.exists(root_wildcards):
-        paths.add(root_wildcards)
-
-    # 3. ComfyUI/models/wildcards
-    models_wildcards = os.path.join(folder_paths.models_dir, "wildcards")
-    if os.path.exists(models_wildcards):
-        paths.add(models_wildcards)
-
-    # 4. Check for 'wildcards' type in folder_paths (external extensions)
-    try:
-        ext_paths = folder_paths.get_folder_paths("wildcards")
-        if ext_paths:
-            for p in ext_paths:
-                if os.path.exists(p):
-                    paths.add(p)
-    except:
+    paths = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "wildcards"),
+        os.path.join(folder_paths.models_dir, "wildcards"),
+    ]
+    try:  # 'wildcards' folders registered by other packs or extra_model_paths.yaml
+        paths += folder_paths.get_folder_paths("wildcards") or []
+    except Exception:
         pass
-    
-    return list(paths)
+    paths.append(os.path.join(folder_paths.base_path, "wildcards"))
+
+    unique = {}
+    for path in paths:
+        if os.path.exists(path):
+            unique.setdefault(os.path.realpath(path), path)
+    return list(unique.values())
 
 # ==============================================================================
 # LOGIC EVALUATOR (Safe replacement for eval)
@@ -335,6 +494,33 @@ class SafeLogicEvaluator:
         except Exception:
             return False
 
+def compare(condition, variables):
+    """'$name=value' or '$name!=value', ignoring case. An unset variable is empty."""
+    left, right = condition.split('=', 1)
+    negate = left.endswith('!')
+    left = left.rstrip('!').strip()
+    if left.startswith('$'):
+        left = strip_marks(str(variables.get(left[1:], "")))
+    equal = left.strip().lower() == right.lstrip('=').strip().lower()
+    return equal != negate
+
+def has_words(text, words):
+    """Do these words stand in text as whole words? "red" is not in "covered".
+
+    Any case; "_" separates words (blue_hair). Scripts written without spaces
+    (Chinese, Japanese …) have no word edges, so there any occurrence counts.
+    """
+    parts = words.split()
+    if not parts:
+        return False
+    pattern = r'\s+'.join(re.escape(p) for p in parts)
+    first, last = parts[0][0], parts[-1][-1]
+    if first.isalnum() and ord(first) < 0x2E80:
+        pattern = r'(?<![^\W_])' + pattern
+    if last.isalnum() and ord(last) < 0x2E80:
+        pattern += r'(?![^\W_])'
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
 # ==============================================================================
 # CORE CLASSES
 # ==============================================================================
@@ -371,7 +557,8 @@ class TagLoader:
                 continue
                 
             for root, dirs, files in os.walk(location):
-                for file in files:
+                dirs.sort()  # the same order on every machine: tag picks depend on it
+                for file in sorted(files):
                     full_path = os.path.join(root, file)
                     # Rel path must be relative to the *current* root location being scanned
                     rel_path = os.path.relpath(full_path, location)
@@ -382,107 +569,79 @@ class TagLoader:
                     name_lower = file.lower()
                     if name_lower.endswith('.txt'):
                         self.txt_lookup[key.lower()] = full_path
-                    elif name_lower.endswith('.yaml'):
+                    elif name_lower.endswith(YAML_EXTENSIONS):
                         self.yaml_lookup[key.lower()] = full_path
                     elif name_lower.endswith('.csv'):
                         self.csv_lookup[key.lower()] = full_path
 
     def build_index(self):
-        # OPTIMIZATION: Check if we already did this work globally
-        if GLOBAL_INDEX['built']:
-            self.files_index = GLOBAL_INDEX['files']
-            self.yaml_entries = GLOBAL_INDEX['entries']
-            self.index_built = True
-            return
-
         if self.index_built:
             return
+        with CACHE_LOCK:
+            if not GLOBAL_INDEX['built']:
+                files, entries = self._read_index()
+                GLOBAL_INDEX.update(files=files, entries=entries, built=True)
+            self.files_index = GLOBAL_INDEX['files']
+            self.yaml_entries = GLOBAL_INDEX['entries']
+        self.index_built = True
 
-        new_index = set()
-        new_entries = {}
-        
-        # 1. Add Files (TXT/CSV)
-        for key in self.txt_lookup.keys():
-            new_index.add(key)
-        for key in self.csv_lookup.keys():
-            new_index.add(key)
-
-        # 2. Add YAML Keys
+    def _read_index(self):
+        """({insertable names}, {lower-cased card title: card}) of all wildcard files."""
+        index = set(self.txt_lookup) | set(self.csv_lookup)
+        entries = {}
         for file_key, full_path in self.yaml_lookup.items():
             if file_key == 'globals':
                 continue
             try:
-                with open(full_path, encoding="utf8") as f:
-                    data = yaml.safe_load(f)
-                    
-                    # Fix: Immediate population of entries for Umi format
-                    if self.is_umi_format(data):
-                         for k, v in data.items():
-                             new_index.add(k)
-                             # Store card data. Index ALL cards by title (not only
-                             # tagged ones) so they resolve via __Card Title__.
-                             if isinstance(v, dict):
-                                 processed = self.process_yaml_entry(k, v)
-                                 new_entries[k.lower()] = processed
-                    else:
-                        flat_data = self.flatten_hierarchical_yaml(data)
-                        for k in flat_data.keys():
-                            combined = f"{file_key}/{k}"
-                            new_index.add(combined)
-            except Exception as e:
-                pass
-
-        # Save to Instance
-        self.files_index = new_index
-        self.yaml_entries = new_entries
-        self.index_built = True
-        
-        # Save to Global Cache (Persist for next run)
-        GLOBAL_INDEX['files'] = new_index
-        GLOBAL_INDEX['entries'] = new_entries
-        GLOBAL_INDEX['built'] = True
+                data, _flat = load_yaml(full_path)
+            except OSError as e:
+                print(f"[AB Wildcard] can't read {full_path}: {e}")
+                continue
+            if self.is_umi_format(data):
+                for title, card in data.items():
+                    index.add(str(title))
+                    # Index ALL cards by title (not only tagged ones) so they
+                    # resolve via __Card Title__.
+                    if isinstance(card, dict):
+                        entries[str(title).lower()] = self.process_yaml_entry(str(title), card)
+            else:
+                for k in flatten_yaml(data):
+                    index.add(f"{file_key}/{k}")
+        return index, entries
 
     def load_globals(self):
         """Loads globals.yaml from ALL detected paths and merges them."""
         merged_globals = {}
         
         for location in self.wildcard_locations:
-            global_path = os.path.join(location, 'globals.yaml')
-            if os.path.exists(global_path):
+            for ext in YAML_EXTENSIONS:
+                global_path = os.path.join(location, 'globals' + ext)
+                if not os.path.exists(global_path):
+                    continue
                 try:
-                    with open(global_path, 'r', encoding='utf-8') as f:
-                        data = yaml.safe_load(f)
-                        if isinstance(data, dict):
-                            # Update dictionary (later paths overwrite earlier ones)
-                            merged_globals.update({str(k): str(v) for k, v in data.items()})
-                except Exception as e:
-                    print(f"[UmiAI] Error loading globals.yaml at {global_path}: {e}")
+                    data, _flat = load_yaml(global_path)
+                except OSError as e:
+                    print(f"[AB Wildcard] can't read {global_path}: {e}")
+                    continue
+                if isinstance(data, dict):  # later folders overwrite earlier ones
+                    merged_globals.update({str(k): str(v) for k, v in data.items()})
                     
         return merged_globals
 
     def process_yaml_entry(self, title, entry_data):
+        """A card's fields. Field names in any case; one text instead of a list is fine."""
+        fields = {str(k).strip().lower(): v for k, v in entry_data.items()}
+        tags = fields.get('tags')
+        if isinstance(tags, str):
+            tags = tags.split(',')
         return {
             'title': title,
-            'description': entry_data.get('Description', [None])[0] if isinstance(entry_data.get('Description', []), list) else None,
-            'prompts': entry_data.get('Prompts', []),
-            'prefixes': entry_data.get('Prefix', []),
-            'suffixes': entry_data.get('Suffix', []),
-            'tags': [x.lower().strip() for x in entry_data.get('Tags', [])]
+            'description': next(iter(as_list(fields.get('description'))), None),
+            'prompts': as_list(fields.get('prompts')),
+            'prefixes': as_list(fields.get('prefix')),
+            'suffixes': as_list(fields.get('suffix')),
+            'tags': [t.lower().strip() for t in as_list(tags)],
         }
-    
-    def flatten_hierarchical_yaml(self, data, prefix=""):
-        results = {}
-        if isinstance(data, dict):
-            for k, v in data.items():
-                clean_key = str(k).strip()
-                new_prefix = f"{prefix}/{clean_key}" if prefix else clean_key
-                results.update(self.flatten_hierarchical_yaml(v, new_prefix))
-        elif isinstance(data, list):
-            clean_list = [str(x) for x in data if x is not None]
-            results[prefix] = clean_list
-        elif data is not None:
-            results[prefix] = [str(data)]
-        return results
 
     def is_umi_format(self, data):
         """
@@ -497,7 +656,7 @@ class TagLoader:
         for key, value in data.items():
             if isinstance(value, dict):
                 # Check keys case-insensitively for 'prompts'
-                keys_lower = {k.lower() for k in value.keys()}
+                keys_lower = {str(k).strip().lower() for k in value}
                 if 'prompts' in keys_lower:
                     return True
         return False
@@ -521,18 +680,17 @@ class TagLoader:
         
         # 1. Try TXT files
         if lower_tag in self.txt_lookup:
-            with open(self.txt_lookup[lower_tag], encoding="utf8") as f:
-                lines = read_file_lines(f)
-                GLOBAL_CACHE[requested_tag] = lines
-                return lines
+            lines = read_file_lines(io.StringIO(read_text(self.txt_lookup[lower_tag])))
+            GLOBAL_CACHE[requested_tag] = lines
+            return lines
         
         # 2. Try CSV files
         if lower_tag in self.csv_lookup:
-            with open(self.csv_lookup[lower_tag], 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                rows = list(reader)
-                GLOBAL_CACHE[requested_tag] = rows
-                return rows
+            rows = list(csv.DictReader(io.StringIO(read_text(self.csv_lookup[lower_tag]))))
+            for row in rows:
+                row.pop(None, None)  # cells beyond the header
+            GLOBAL_CACHE[requested_tag] = rows
+            return rows
 
         # 3. YAML Handling (Branching Path)
         parts = lower_tag.split('/')
@@ -551,47 +709,22 @@ class TagLoader:
                     break
         
         if found_file:
-            with open(found_file, encoding="utf8") as file:
-                try:
-                    data = yaml.safe_load(file)
-                    
-                    # SYSTEM 1: Umi "Card" System
-                    if self.is_umi_format(data):
-                        # Populate global index if not already (mostly handled by build_index now)
-                        for title, entry in data.items():
-                            if isinstance(entry, dict):
-                                processed = self.process_yaml_entry(title, entry)
-                                if processed['tags']:
-                                    self.yaml_entries[title.lower()] = processed
-
-                        # Return specific card if requested
-                        if key_suffix:
-                             for k, v in data.items():
-                                 if k.lower() == key_suffix:
-                                     processed = self.process_yaml_entry(k, v)
-                                     GLOBAL_CACHE[requested_tag] = processed['prompts']
-                                     return processed['prompts']
-                        return []
-
-                    # SYSTEM 2: Standard "Folder" System (Hierarchical)
-                    else:
-                        flat_data = self.flatten_hierarchical_yaml(data)
-                        if key_suffix:
-                            # Exact path match (case-insensitive)
-                            for k, v in flat_data.items():
-                                if k.lower() == key_suffix:
-                                    GLOBAL_CACHE[requested_tag] = v
-                                    return v
-                            return []
-                        else:
-                            # Return all leaves if root file selected
-                            all_values = []
-                            for v in flat_data.values():
-                                all_values.extend(v)
-                            return all_values
-
-                except Exception as e:
-                    if verbose: print(f'Error parsing YAML {found_file}: {e}')
+            data, flat = load_yaml(found_file)
+            if self.is_umi_format(data):
+                # Cards: __file/Card Title__
+                for title, card in data.items():
+                    if key_suffix and str(title).lower() == key_suffix and isinstance(card, dict):
+                        prompts = self.process_yaml_entry(str(title), card)['prompts']
+                        GLOBAL_CACHE[requested_tag] = prompts
+                        return prompts
+                return []
+            if key_suffix:
+                lines = flat.get(key_suffix, [])
+                if lines:
+                    GLOBAL_CACHE[requested_tag] = lines
+                return lines
+            # The file itself: every line in it
+            return [line for lines in flat.values() for line in lines]
 
         # 4. Direct Umi card lookup by title (e.g. __Iron Knight__).
         #    Cards are indexed by title in build_index; returning the title lets
@@ -606,7 +739,7 @@ class TagLoader:
 
     def get_glob_matches(self, pattern):
         self.build_index()
-        return fnmatch.filter(self.files_index, pattern)
+        return fnmatch.filter(sorted(self.files_index), pattern)  # a set has no stable order
 
     def get_entry_details(self, title):
         if not title:
@@ -629,7 +762,7 @@ class TagSelector:
         self.seeded_values = {}
         self.processing_stack = set()
         self.resolved_seeds = {}
-        self.selected_entries = {}
+        self.picked_cards = []  # number in a card mark -> card
         self.variables = {} 
         self.evaluator = SafeLogicEvaluator()
 
@@ -640,7 +773,14 @@ class TagSelector:
         self.seeded_values = {}
         self.resolved_seeds = {}
         self.processing_stack.clear()
-        self.selected_entries.clear()
+        self.picked_cards.clear()
+
+    def mark_card(self, text, card):
+        """text plus an invisible mark, so that Prefix and Suffix are added only if this
+        text makes it into the finished prompt (not from an [if] branch or an option
+        that was dropped)."""
+        self.picked_cards.append(card)
+        return f"{strip_inline_comment(str(text or ''))}\ue000{len(self.picked_cards) - 1}\ue001"
 
     def evaluate_criteria(self, criteria_str, candidate_tags):
         """
@@ -669,22 +809,13 @@ class TagSelector:
             elif token in ('(', ')'):
                 expression_tokens.append(token)
             else:
-                # FIX: Explicit Variable Equality Check (e.g. $type=fire)
+                # $type=fire, $type!=fire
                 if '=' in token:
-                    left, right = token.split('=', 1)
-                    left = left.strip()
-                    right = right.strip()
-                    
-                    if left.startswith('$') and left[1:] in self.variables:
-                        left_val = str(self.variables[left[1:]]).lower()
-                        result = left_val == right.lower()
-                    else:
-                        result = left.lower() == right.lower()
-                    expression_tokens.append(str(result))
-                         
+                    expression_tokens.append(str(compare(token, self.variables)))
+
                 # Standard Variable Resolution (e.g. $type)
                 elif token.startswith('$') and token[1:] in self.variables:
-                    token_val = str(self.variables[token[1:]])
+                    token_val = strip_marks(str(self.variables[token[1:]]))
                     exists = token_val.strip().lower() in candidate_set
                     expression_tokens.append(str(exists))
                 
@@ -728,11 +859,9 @@ class TagSelector:
 
         if selected:
             self.used_values[selected] = True
-            entry_details = self.tag_loader.get_entry_details(selected)
-            if entry_details:
-                self.selected_entries[parsed_tag] = entry_details
-                if entry_details['prompts']:
-                    selected = random.choice(entry_details['prompts'])
+            card = self.tag_loader.get_entry_details(selected)
+            if card:
+                return self.mark_card(random.choice(card['prompts']) if card['prompts'] else selected, card)
             if isinstance(selected, str) and '#' in selected:
                 selected = selected.split('#')[0].strip()
 
@@ -751,6 +880,8 @@ class TagSelector:
                 resolved = self.resolved_seeds[nested_seed]
             else:
                 resolved = self.select(nested_tag)
+                if resolved is None:  # no such wildcard: stays as typed
+                    resolved = value
                 if nested_seed:
                     self.resolved_seeds[nested_seed] = resolved
             
@@ -783,11 +914,10 @@ class TagSelector:
             elif seed_id:
                 self.seeded_values[seed_id] = selected_title
                 
-            entry_details = self.tag_loader.get_entry_details(selected_title)
-            if entry_details:
-                self.selected_entries[parsed_tag] = entry_details
-                if entry_details['prompts']:
-                    return self.resolve_wildcard_recursively(random.choice(entry_details['prompts']), seed_id)
+            card = self.tag_loader.get_entry_details(selected_title)
+            if card:
+                text = random.choice(card['prompts']) if card['prompts'] else selected_title
+                return self.mark_card(self.resolve_wildcard_recursively(text, seed_id), card)
             return self.resolve_wildcard_recursively(selected_title, seed_id)
         return ""
 
@@ -820,6 +950,8 @@ class TagSelector:
             if any(c.isdigit() for c in range_part) or '-' in range_part:
                 tags = self.tag_loader.load_tags(file_part, self.verbose)
                 if isinstance(tags, list):
+                    if seq_mode and tags and isinstance(tags[0], dict):  # csv: one row per run
+                        return csv_row_to_assignments(tags[self.sequence.pick_index(seq_mode, len(tags), file_part.lower())])
                     if seq_mode and tags:
                         count = self.sequence.window_count(range_part, len(tags))
                         picked = [self._clean_seq_item(tags[i]) for i in self.sequence.window(len(tags), count, seq_mode, file_part.lower())]
@@ -827,6 +959,8 @@ class TagSelector:
                     return process_wildcard_range(parsed_tag, tags)
 
         if parsed_tag.startswith('#'):
+            if '$$' not in parsed_tag:
+                return None  # <#7> without a wildcard: not a token, stays as typed
             tags = self.tag_loader.load_tags(parsed_tag.split('$$')[1], self.verbose)
             if isinstance(tags, list):
                 return self.get_tag_choice(parsed_tag, tags)
@@ -859,20 +993,16 @@ class TagSelector:
             item = item.split('#')[0].strip()
         return item
 
-    def get_prefixes_and_suffixes(self):
-        prefixes, suffixes = [], []
-        for entry in self.selected_entries.values():
-            for p in entry.get('prefixes', []):
-                if not p:
-                    continue
-                p_str = str(p)
-                prefixes.append(p_str)
-            for s in entry.get('suffixes', []):
-                if not s:
-                    continue
-                s_str = str(s)
-                suffixes.append(s_str)
-        return {'prefixes': prefixes, 'suffixes': suffixes}
+    def get_prefixes_and_suffixes(self, prompt):
+        """Affixes of the cards whose text is in the finished prompt, once per card."""
+        cards = {}
+        for number in sorted({int(n) for n in CARD_MARK_RE.findall(prompt)}):
+            card = self.picked_cards[number]
+            cards.setdefault(card['title'], card)
+        return {
+            'prefixes': [p for c in cards.values() for p in c['prefixes']],
+            'suffixes': [x for c in cards.values() for x in c['suffixes']],
+        }
 
 class TagReplacer:
     def __init__(self, tag_selector):
@@ -884,7 +1014,7 @@ class TagReplacer:
     def replace_wildcard(self, matches):
         if not matches or len(matches.groups()) != 3:
             return ""
-        match = matches.group(2)
+        match = strip_marks(matches.group(2))
         if not match:
             return ""
         
@@ -904,7 +1034,7 @@ class TagReplacer:
         if selected is not None:
             if isinstance(selected, str):
                 selected = strip_inline_comment(selected)
-            return str(selected)
+            return self.tag_selector.sequence.tag_decks(str(selected))
             
         return matches.group(0)
 
@@ -918,7 +1048,7 @@ class TagReplacer:
         def _clean(match):
             content = match.group(1)
             content = re.sub(r'\s+', ' ', content)
-            content = re.sub(r',\s*,', ',', content)
+            content = re.sub(r',(?:\s*,)+', ',', content)
             content = content.replace(' ,', ',')
             return content.strip(', ')
 
@@ -984,47 +1114,26 @@ class DynamicPromptReplacer:
         return None
 
     def weighted_choice(self, content):
-        """
-        Parse {5::red|3::blue|green} style weighted choices.
-        Items without :: get weight=1.
-        """
-        variants = [s.strip() for s in content.split("|")]
-        if not variants:
-            return ""
-        
-        weights = []
-        items = []
-        
-        for variant in variants:
-            if '::' in variant:
-                parts = variant.split('::', 1)
-                try:
-                    weight = float(parts[0].strip())
-                    item = parts[1].strip()
-                    weights.append(weight)
-                    items.append(item)
-                except (ValueError, IndexError):
-                    # Invalid weight format, treat as weight=1
-                    weights.append(1.0)
-                    items.append(variant)
-            else:
-                weights.append(1.0)
-                items.append(variant)
-        
-        if not items:
-            return ""
-        
-        # Use random.choices for weighted random selection
-        selected = random.choices(items, weights=weights, k=1)
-        return selected[0]
+        """{5::red|3::blue|green}: options without a weight have weight 1."""
+        return ", ".join(self.weighted_sample(split_options(content), 1))
 
-    def sequential_multi(self, content, mode='~'):
+    def weighted_sample(self, variants, count):
+        """Up to count different options, drawn by weight. Weight 0 is never drawn."""
+        pool = [(w, item) for w, item in map(split_weight, variants) if w > 0]
+        picked = []
+        while pool and len(picked) < count:
+            i = random.choices(range(len(pool)), weights=[w for w, _ in pool])[0]
+            picked.append(pool.pop(i)[1])
+        return picked
+
+    def sequential_multi(self, content, salt, mode='~'):
         """{~k$$a|b|c|d} / {~k$$ sep $$a|b|c|d}: a group of k options per run (mode ~ @ !)."""
         parts = content.split('$$')
         separator = parts[1] if len(parts) == 3 else ', '
-        variants = [s.strip() for s in parts[-1].split("|")]
+        variants = [split_weight(s)[1] for s in split_options(parts[-1])]
         count = self.sequence.window_count(parts[0].strip(), len(variants))
-        return separator.join(variants[i] for i in self.sequence.window(len(variants), count, mode, parts[-1]))
+        window = self.sequence.window(len(variants), count, mode, salt.split('$$')[-1])
+        return separator.join(variants[i] for i in window)
 
     def process_content(self, content):
         """
@@ -1037,14 +1146,11 @@ class DynamicPromptReplacer:
         # Sequential mode (~), combination counter (@), shuffled deck (!)
         if content[0] in ('~', '@', '!'):
             mode = content[0]
-            content = content[1:]
+            content, salt = self.sequence.deck_salt(content[1:])
             if '$$' in content:
-                return self.sequential_multi(content, mode)
-            else:
-                variants = [s.strip() for s in content.split("|")]
-                if not variants:
-                    return ""
-                return variants[self.sequence.pick_index(mode, len(variants), content)]
+                return self.sequential_multi(content, salt, mode)
+            variants = [split_weight(s)[1] for s in split_options(content)]  # weights mean nothing here
+            return variants[self.sequence.pick_index(mode, len(variants), salt)]
 
         # Weighted selection (::)
         if '::' in content and '$$' not in content:
@@ -1055,7 +1161,7 @@ class DynamicPromptReplacer:
             parts = content.split('%', 1)
             try:
                 chance = float(parts[0])
-                options = parts[1].split('|')
+                options = split_options(parts[1])
                 if random.random() * 100 < chance:
                     return options[0]
                 elif len(options) > 1:
@@ -1076,19 +1182,18 @@ class DynamicPromptReplacer:
             if len(parts) == 3:
                 separator = parts[1]
             
-            variants = [s.strip() for s in variants_str.split("|")]
+            variants = [s.strip() for s in split_options(variants_str)]
             low, high = parse_wildcard_range(range_str, len(variants))
             count = random.randint(low, high)
             if count <= 0:
                 return ""
+            if any(WEIGHT_RE.match(v) for v in variants):
+                return separator.join(self.weighted_sample(variants, count))
             selected = random.sample(variants, min(count, len(variants)))
             return separator.join(selected)
 
         # Simple random choice
-        variants = [s.strip() for s in content.split("|")]
-        if not variants:
-            return ""
-        return random.choice(variants)
+        return random.choice([s.strip() for s in split_options(content)])
 
     def replace(self, template):
         """
@@ -1117,10 +1222,6 @@ class DynamicPromptReplacer:
 
 class ConditionalReplacer:
     def __init__(self):
-        self.regex = re.compile(
-            r'\[if\s+([^:|\]]+?)\s*:\s*((?:(?!\[if).)*?)(?:\s*\|\s*((?:(?!\[if).)*?))?\]', 
-            re.IGNORECASE | re.DOTALL
-        )
         self.evaluator = SafeLogicEvaluator()
 
     def evaluate_logic(self, condition, context, variables=None):
@@ -1139,60 +1240,46 @@ class ConditionalReplacer:
             elif token in ('(', ')'):
                 expression_tokens.append(token)
             else:
-                # FIX: Handle Equality explicitly ($char=robot)
+                # $char=robot, $char!=robot
                 if '=' in token:
-                    left, right = token.split('=', 1)
-                    left = left.strip()
-                    right = right.strip()
-                    
-                    if left.startswith('$'):
-                        var_name = left[1:]
-                        left_val = str(variables.get(var_name, "")).lower()
-                    else:
-                        left_val = left.lower()
-                    
-                    expression_tokens.append(str(left_val == right.lower()))
+                    expression_tokens.append(str(compare(token, variables)))
                 
                 # FIX: Handle Boolean Variable Check ($is_robot)
                 elif token.startswith('$'):
                     var_name = token[1:]
-                    val = variables.get(var_name, False)
+                    val = strip_marks(str(variables.get(var_name, '')))
                     # Truthy check (string "false" or "0" becomes False)
-                    is_true = bool(val) and str(val).lower() not in ['false', '0', 'no']
+                    is_true = bool(val) and val.lower() not in ['false', '0', 'no']
                     expression_tokens.append(str(is_true))
                     
                 else:
-                    exists = token.lower() in context.lower()
-                    expression_tokens.append(str(exists))
+                    expression_tokens.append(str(has_words(context, token)))
         
         return self.evaluator.evaluate(expression_tokens)
 
     def replace(self, prompt, variables):
+        """Resolve [if …] blocks from the left, outer before inner. A word condition looks at
+        the text outside of all blocks still open, so a block can't find its word in another
+        block's condition or branches."""
         while True:
-            match = self.regex.search(prompt)
-            if not match: break
-            
-            full_tag = match.group(0)
-            condition = match.group(1).strip()
-            true_text = match.group(2)
-            false_text = match.group(3) if match.group(3) else ""
-            
-            context = prompt.replace(full_tag, "")
-
-            # FIX: Pass variables into logic engine
-            if self.evaluate_logic(condition, context, variables):
-                replacement = true_text
-            else:
-                replacement = false_text
-            
-            prompt = prompt.replace(full_tag, replacement, 1)
-        return prompt
+            blocks = if_blocks(prompt)
+            if not blocks:
+                return prompt
+            start, end, condition, yes, no = blocks[0]
+            outside, pos = [], 0
+            for b_start, b_end, *_ in blocks:
+                outside.append(prompt[pos:b_start])
+                pos = b_end
+            context = strip_marks(" ".join(outside + [prompt[pos:]]))
+            chosen = yes if self.evaluate_logic(condition, context, variables) else no
+            prompt = prompt[:start] + chosen + prompt[end:]
 
 class VariableReplacer:
     def __init__(self):
-        # FIX: Updated Regex to be Multiline Anchored and more robust for values
-        self.assign_regex = re.compile(r'^\$([a-zA-Z0-9_]+)\s*=\s*(.*?)$', re.MULTILINE)
-        self.use_regex = re.compile(r'\$([a-zA-Z0-9_]+)((?:\.[a-zA-Z_]+)*)')
+        # One line each: an empty value ("$a =") must not reach into the next line
+        self.assign_regex = re.compile(r'^\$([a-zA-Z0-9_]+)[^\S\n]*=[^\S\n]*(.*?)$', re.MULTILINE)
+        # Not after another "$": in {2$$red|blue} and __2$$colors__ the name is no variable
+        self.use_regex = re.compile(r'(?<!\$)\$([a-zA-Z0-9_]+)((?:\.[a-zA-Z_]+)*)')
         # Same head shape as ConditionalReplacer.regex: "[if <condition> :"
         self.if_head_regex = re.compile(r'\[if\s+[^:|\]]+?\s*:', re.IGNORECASE)
         self.variables = {}
@@ -1208,6 +1295,7 @@ class VariableReplacer:
             resolved_value = raw_value
             for _ in range(10): 
                 prev_value = resolved_value
+                resolved_value = self.replace_variables(resolved_value)
                 resolved_value = tag_replacer.replace(resolved_value)
                 resolved_value = dynamic_replacer.replace(resolved_value)
                 if prev_value == resolved_value:
@@ -1215,7 +1303,21 @@ class VariableReplacer:
             
             self.variables[var_name] = resolved_value
             return "" 
-        return self.assign_regex.sub(_replace_assign, text)
+        text = self.assign_regex.sub(_replace_assign, text)
+        # "$a = $b" above "$b = red", or in globals.yaml: fill in what is known by now
+        for _ in range(10):
+            changed = False
+            for name, value in self.variables.items():
+                if '$' in value and name not in self.use_names(value):
+                    filled = self.replace_variables(value)
+                    changed |= filled != value
+                    self.variables[name] = filled
+            if not changed:
+                break
+        return text
+
+    def use_names(self, text):
+        return {m.group(1) for m in self.use_regex.finditer(text)}
 
     def replace_variables(self, text):
         def _replace_use(match):
@@ -1391,7 +1493,7 @@ class ABWildcardNode:
         globals_dict = tag_loader.load_globals()
         variable_replacer.load_globals(globals_dict)
 
-        prompt = text
+        prompt = sequence.tag_decks(text)
         previous_prompt = ""
         iterations = 0
         tag_selector.clear_seeded_values()
@@ -1411,15 +1513,16 @@ class ABWildcardNode:
         # FIX: PASS VARIABLES TO CONDITIONAL REPLACER
         prompt = conditional_replacer.replace(prompt, variable_replacer.variables)
         
-        additions = tag_selector.get_prefixes_and_suffixes()
+        additions = tag_selector.get_prefixes_and_suffixes(prompt)
+        prompt = strip_marks(prompt)
         if additions['prefixes']:
             prompt = ", ".join(additions['prefixes']) + ", " + prompt
         if additions['suffixes']:
             prompt = prompt + ", " + ", ".join(additions['suffixes'])
 
         # Clean up formatting
-        prompt = re.sub(r',\s*,', ',', prompt)
-        prompt = re.sub(r'\s+', ' ', prompt).strip().strip(',')
+        prompt = re.sub(r',(?:\s*,)+', ',', prompt)
+        prompt = re.sub(r'\s+', ' ', prompt).strip(' ,')
 
         return (prompt, raw)
 
@@ -1476,52 +1579,35 @@ def search_wildcards(loader, query, limit=50):
         })
     return (by_name + by_content)[:limit]
 
+def _loader():
+    drop_stale_caches()
+    return TagLoader(get_all_wildcard_paths(), {'ignore_paths': True, 'verbose': False})
+
+def _names():
+    """Everything the editor suggests and checks names against."""
+    loader = _loader()
+    loader.build_index()
+    return {
+        "wildcards": sorted(loader.files_index),
+        "tags": sorted({t for e in loader.yaml_entries.values() for t in e.get('tags', [])}),
+        "globals": _global_names(loader),
+        "loras": _lora_files(),
+    }
+
+# Reading many files takes a while: in a worker thread, so ComfyUI's server keeps answering.
+
 @server.PromptServer.instance.routes.get("/ab_wildcard/search")
 async def search_route(request):
-    loader = TagLoader(get_all_wildcard_paths(), {'ignore_paths': True, 'verbose': False})
-    return web.json_response({"results": search_wildcards(loader, request.query.get("q", ""))})
+    results = await asyncio.to_thread(lambda: search_wildcards(_loader(), request.query.get("q", "")))
+    return web.json_response({"results": results})
 
 @server.PromptServer.instance.routes.get("/ab_wildcard/wildcards")
 async def get_wildcards(request):
-    all_paths = get_all_wildcard_paths()
-    options = {'ignore_paths': True, 'verbose': False}
-    loader = TagLoader(all_paths, options)
-    loader.build_index()
-    
-    # Get Wildcards (files + card titles) and the set of card Tags
-    wildcards = sorted(list(loader.files_index))
-    tags = sorted({t for e in loader.yaml_entries.values() for t in e.get('tags', [])})
-
-    return web.json_response({
-        "wildcards": wildcards,
-        "tags": tags,
-        "globals": _global_names(loader),
-        "loras": _lora_files(),
-    })
+    return web.json_response(await asyncio.to_thread(_names))
 
 @server.PromptServer.instance.routes.post("/ab_wildcard/refresh")
 async def refresh_wildcards(request):
     """Refreshes the global cache and returns the new list."""
-    GLOBAL_CACHE.clear()
-    
-    # Fix: Nuke the Index Cache so it rebuilds next time
-    GLOBAL_INDEX['built'] = False 
-    GLOBAL_INDEX['files'] = set()
-    GLOBAL_INDEX['entries'] = {}
-    
-    all_paths = get_all_wildcard_paths()
-    options = {'ignore_paths': True, 'verbose': False}
-    loader = TagLoader(all_paths, options)
-    loader.build_index() # Rebuild immediately
-    
-    wildcards = sorted(list(loader.files_index))
-    tags = sorted({t for e in loader.yaml_entries.values() for t in e.get('tags', [])})
-
-    return web.json_response({
-        "status": "success",
-        "count": len(wildcards),
-        "wildcards": wildcards,
-        "tags": tags,
-        "globals": _global_names(loader),
-        "loras": _lora_files(),
-    })
+    clear_caches()
+    names = await asyncio.to_thread(_names)
+    return web.json_response({"status": "success", "count": len(names["wildcards"]), **names})

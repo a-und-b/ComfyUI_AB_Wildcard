@@ -262,7 +262,7 @@ const HELP_HTML = `
                 <table class="umi-table">
                     <tr><td><span class="umi-code">{a|b}</span></td><td>Random choice.</td></tr>
                     <tr><td><span class="umi-code">{5::a|3::b|c}</span></td><td><strong>Weighted:</strong> a=5, b=3, c=1 probability.</td></tr>
-                    <tr><td><span class="umi-code">{2$$a|b|c}</span></td><td>Pick 2 unique.</td></tr>
+                    <tr><td><span class="umi-code">{2$$a|b|c}</span></td><td>Pick 2 unique; weights work here too: <code>{2$$3::a|b|c}</code>.</td></tr>
                     <tr><td><span class="umi-code">{2$$ and $$a|b}</span></td><td>Pick 2, join with " and ".</td></tr>
                     <tr><td><span class="umi-code">{a|{b|c}}</span></td><td><strong>Nesting:</strong> Unlimited depth.</td></tr>
                     <tr><td><span class="umi-code">__*__</span></td><td><strong>Wildcard:</strong> Pick from ANY file.</td></tr>
@@ -302,7 +302,7 @@ Green</div>
                 <div class="umi-block">Silk:
   Prompts: ["white hair archer"]
   Tags: [Demihuman]</div>
-                <p style="font-size:12px">Usage: <code>&lt;[Demihuman]&gt;</code> (Picks any entry with 'Demihuman' tag) or <code>&lt;[Silk]&gt;</code>.</p>
+                <p style="font-size:12px">Usage: <code>&lt;[Demihuman]&gt;</code> (picks any entry tagged 'Demihuman') or <code>__Silk__</code> (this card by name).</p>
             </div>
         </div>
     </div>

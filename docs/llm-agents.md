@@ -156,11 +156,11 @@ __colors__  <colors>        random line of wildcards/colors.txt (subfolders: __a
 __2$$colors__ __1-3$$colors__  several entries
 <#7$$colors>                same pick everywhere #7 is used
 {red|blue|green}            one at random       {2$$a|b|c}  {1-3$$a|b|c}  {2$$ and $$a|b|c}
-{5::red|3::blue|green}      weighted            {50%yes|no}  chance
+{5::red|3::blue|green}      weighted (0 = never; also {2$$5::a|b|c})           {50%yes|no}  chance
 {~a|b|c}                    step with the seed  {@a|b} {@x|y}  every combination  {!a|b|c}  deck
 __~colors__ __@colors__ __!colors__            the same for file lines
 $c = {red|blue}   $c   $c.clean .upper .lower .title     variables (assignment on its own line)
-[if $c=red : hot | cold]    [if A AND NOT B : …]  AND OR NOT XOR ( )
+[if $c=red : hot | cold]    [if $c!=red : …]  [if A AND NOT B : …]  AND OR NOT XOR ( )
 <[mage]>  <[mage AND fire]>  <[fire OR ice]>               YAML cards by tag
 __Fire Mage__               a YAML card by title
 [shuffle: a, b, c]  [clean: a, , b]
@@ -175,7 +175,8 @@ Characters with meaning — avoid them in literal prompt text:
 - `[if …]`, `[clean: …]`, `[shuffle: …]` are commands. `[gen …]` passes through for `ABLLMPrep`.
 - `[clean: …]` ends at the first `]`: never put `[gen …]` or another `[…]` inside it (the markers break). It is rarely needed, the output is tidied anyway.
 - New lines become spaces, not commas: end a line with `,` to keep phrases apart.
-- No per-case chance (`{a:0%|b:75%}` stays literal). A chance may come from a variable (`$p = {65%|35%}`, `{$p{…},|}`); put the comma **inside** the chance branch, since the tidy-up joins a pair of commas only once (three empty pieces in a row leave `, ,`). Switch by case with `[if $mode=x : {75%{…},|}]`.
+- No per-case chance (`{a:0%|b:75%}` stays literal). A chance may come from a variable (`$p = {65%|35%}`, `{$p{…},|}`). Commas left over by empty pieces are tidied up. Switch by case with `[if $mode=x : {75%{…},|}]`.
+- `[if word : …]` finds whole words (any case) in the text outside of all open `[if …]` blocks.
 - `<lora:name:0.8>` and other `<…>` that match no file stay literal.
 
 Grids: `{@…}` blocks plus seeds `0 … N-1` (one queued prompt per seed) give every combination exactly once.

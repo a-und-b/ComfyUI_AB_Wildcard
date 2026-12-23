@@ -311,7 +311,7 @@ cyberpunk city [if cyberpunk : <lora:neon:0.6>]    LoRA only when the word is in
 $style = <lora:watercolor:0.9>                     in a variable
 ```
 
-A YAML card can bring its LoRA along: `Prefix: ["<lora:iron_knight:0.8>"]`, then `__Iron Knight__` or `<[knight]>` loads it with the card.
+A YAML card can bring its LoRA along: `Prefix: ["<lora:iron_knight:0.8>"]`, then `__Iron Knight__` or `<[knight]>` loads it with the card. Every card whose text ends up in the prompt brings its LoRA, once; a card in an `[if]` branch or option that was not taken doesn't.
 
 **Typing** — `<lora:` opens the autocomplete with the files in `ComfyUI/models/loras` (subfolders and `extra_model_paths.yaml` included). Accepting writes `<lora:name:1>` and selects the `1`, so you type the strength right away. The node's **LoRAs** dropdown inserts the same. An unknown name gets an amber underline.
 
@@ -357,7 +357,7 @@ The text field colours the syntax as you type and marks mistakes.
 
 - **Colours** — comments, variables (as green chips), LoRA tags (as orange chips), wildcards, tag queries, choices, sequences (`~ @ !`), counts and weights, `[if …]`, `[clean:]` and `[gen …]` markers.
 - **Red wavy underline** — an error: an unclosed `{`, `[if`, `<[`, `[clean:`, `[shuffle:` or `[gen`, an unmatched `}`, or `[if` without `:`.
-- **Amber wavy underline** — a warning: a wildcard, tag or LoRA the server does not know (or a LoRA name found in several folders), `$name` never assigned, a count larger than the option list (`{3$$a|b}`), an empty `{}`, two identical `{!…}` blocks (they draw the same option), `{@…}` inside `{@…}` (not counted evenly), an unknown `[gen …]` operation such as `[gen spinn: …]`, or `[gen do: …]` without an instruction (AB LLM Prep would stop the run on either).
+- **Amber wavy underline** — a warning: a wildcard, tag or LoRA the server does not know (or a LoRA name found in several folders), `$name` never assigned, a count larger than the option list (`{3$$a|b}`), an empty `{}`, options that all have weight 0, a weight in a sequence (`{~3::a|b}`), two identical `{!…}` blocks (they draw the same option), `{@…}` inside `{@…}` (not counted evenly), an unknown `[gen …]` operation such as `[gen spinn: …]`, or `[gen do: …]` without an instruction (AB LLM Prep would stop the run on either).
 - **Blue dotted underline** — a hint: a `//` or `#` inside a block or URL starts a comment.
 - A strip at the bottom of the field gives the counts and the message at the caret.
 
@@ -389,7 +389,7 @@ Switch the bar from **Text** to **Wildcards** to search your wildcard files and 
 - Type at least two characters, e.g. `emerald`. One row per insertable token appears: the name (cards in colour), the first matching line as a preview, and `+n` for further matching lines.
 - Files match on their name and every line (csv: every cell); cards on title, prompts, description and tags. Case-insensitive, plain text; name matches are listed first, at most 50 rows.
 - **Arrow Up/Down** and **Enter**, or a click, insert `__token__` at the caret and close the bar. One **Cmd/Ctrl+Z** removes it again.
-- Edited files show up after **Refresh Wildcards**, like autocomplete. The bar reopens in the mode you last used.
+- Edited files are searched right away. The bar reopens in the mode you last used.
 
 ---
 
@@ -415,12 +415,13 @@ __1-3$$colors__         Pick 1 to 3 random entries
 {2$$ and $$a|b|c|d}     Pick 2, joined with " and " instead of ", "
 {~a|b|c}                Sequential, see "Sequences" below
 {50%yes|no}             50% chance for "yes", else "no"
-{5::red|3::blue|green}  Weighted choice (red=5, blue=3, green=1)
+{5::red|3::blue|green}  Weighted choice (red=5, blue=3, green=1; 0 = never)
+{2$$5::red|blue|green}  Pick 2, red more likely
 {a|{b|{c|d}}}           Nested choices (unlimited depth)
 {50%{a|b}|}             Maybe a piece: half the runs one of a, b, else nothing
 ```
 
-The chance can come from a variable: `$p = {65%|35%}`, then `{$p{1$$__hat__|__scarf__},|}`. Put the comma **inside** the chance branch: with the comma outside, several empty pieces in a row leave a `, ,` behind (the tidy-up joins a pair of commas once). A chance that depends on another variable has no short form (`{a:0%|b:75%}` is not syntax, it stays as text); use `[if $mode=b : {75%…|}]`.
+The chance can come from a variable: `$p = {65%|35%}`, then `{$p{1$$__hat__|__scarf__},|}`. Commas left over by empty pieces are tidied up. A chance that depends on another variable has no short form (`{a:0%|b:75%}` is not syntax, it stays as text); use `[if $mode=b : {75%…|}]`.
 
 ### Sequences (step through options in order)
 
@@ -448,6 +449,7 @@ __!colors__             File lines as a shuffled deck
 
 Good to know:
 
+- Weights mean nothing in a sequence: `{~3::a|b}` steps through `a` and `b`.
 - Two identical `{!…}` blocks in one prompt draw the same option. Make the
   options differ, or use one block and a variable.
 - `{@…}` blocks inside each other are not counted evenly; keep them side by side.
@@ -473,11 +475,16 @@ $color.title            Title Case
 ```text
 [if red : fire theme | water theme]           If "red" in prompt
 [if $var=fire : hot | cold]                   Variable equality
+[if $var!=fire : cold]                        Not equal
 [if A AND B : both | not both]                AND logic
 [if A OR B : either | neither]                OR logic
 [if NOT dark : bright scene]                  NOT logic
 [if (A OR B) AND NOT C : complex logic]       Grouping
 ```
+
+- A word is found as a whole word, in any case: `red` is not in "covered", but it is in `red_hair`.
+- It is searched in the prompt outside the `[if …]` blocks still open. Blocks resolve from left to right, so a later one sees the text an earlier one left.
+- A branch may hold choices, `[gen …]` markers and further `[if …]` blocks. An `[if … | …]` also works as an option of a `{…}` choice.
 
 ### Tag Aggregation (YAML Cards)
 
@@ -521,6 +528,8 @@ text here  // inline comment
 
 ## Wildcards Folder Structure
 
+Put your own files into `ComfyUI/wildcards/` (or `ComfyUI/models/wildcards/`), not into the pack's folder: an update may replace that one. When two folders hold the same file, card or global, `ComfyUI/wildcards/` wins, then folders from `extra_model_paths.yaml` or other packs, then `ComfyUI/models/wildcards/`, then the examples that come with the pack.
+
 ```
 wildcards/
 ├── globals.yaml          # Auto-loaded variables
@@ -543,7 +552,13 @@ blue
 green
 ```
 
-### YAML Cards (.yaml)
+Save files as UTF-8. Older Windows files (ANSI) are read too, with a note in the console.
+
+### Tables (.csv)
+
+`__people__` picks one row and sets one variable per column. With the columns `name` and `hair color`, use `$name` and `$hair_color` in the prompt.
+
+### YAML Cards (.yaml, .yml)
 
 ```yaml
 Card Name:
@@ -595,7 +610,7 @@ __examples/lighting__,
 ## Tips
 
 1. **Batch Generation** — Use ComfyUI's "Queue Batch" (not Latent batch size) for variations
-2. **Hot Reload** — A wildcard file you edit is picked up on the next run, and the node runs again when one changed, even with the same text and seed. The "Refresh Wildcards" button only updates autocomplete and the error marks in the editor.
+2. **Hot Reload** — A wildcard file you edit is picked up on the next run, and the node runs again when one changed, even with the same text and seed. The "Refresh Wildcards" button (or reloading the page) updates autocomplete and the error marks in the editor.
 3. **Autocomplete** — Type `__` or `<name` (wildcards/cards), `<[` (tags), `$` (variables) or `$name.x` (modifiers); accept with Tab/Enter or click
 4. **Find and replace** — Cmd/Ctrl+F in the text field; switch to Wildcards to search file and card contents
 5. **Grow a list** — LLM or list node → **AB Wildcard Save** (add new lines) builds a wildcard file over many runs

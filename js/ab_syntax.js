@@ -44,6 +44,15 @@ function sticky(re, text, at) {
   return re.exec(text);
 }
 
+// Position of the "]" that closes a block opened before `from`, "[" inside counted; -1 without one.
+function closingBracket(text, from) {
+  for (let i = from, depth = 0; i < text.length; i++) {
+    if (text[i] === "[") depth++;
+    else if (text[i] === "]" && depth-- === 0) return i;
+  }
+  return -1;
+}
+
 // known (optional, from /ab_wildcard/wildcards): { wildcards, tags, globals } as
 // arrays or Sets of names. Without it the "unknown name" and "unset variable"
 // rules stay silent about what only the server can know.
@@ -88,13 +97,19 @@ export function tokenize(text, known = null) {
       let m = sticky(COUNT_RE, text, at);
       if (m) {
         frame.low = parseInt(m[0], 10);
-        add("count", at, at + m[0].length); return at + m[0].length;
+        add("count", at, at + m[0].length); at += m[0].length;
+      } else if ((m = sticky(PROB_RE, text, at))) {
+        frame.canPick = true;
+        add("prob", at, at + m[0].length); return at + m[0].length;
       }
-      m = sticky(PROB_RE, text, at);
-      if (m) { add("prob", at, at + m[0].length); return at + m[0].length; }
     }
     const w = sticky(WEIGHT_RE, text, at);
-    if (w) { add("weight", at, at + w[0].length); at += w[0].length; }
+    const block = stack[stack.length - 1];
+    if (w) {
+      if (block.mode) warn(at, at + w[0].length, `A weight has no effect in {${block.mode}…}: the options go by turn`);
+      add("weight", at, at + w[0].length); at += w[0].length;
+    }
+    if (!w || parseFloat(w[0]) > 0) block.canPick = true;
     return at;
   }
 
@@ -124,6 +139,7 @@ export function tokenize(text, known = null) {
   function checkBlock(block, close) {
     const body = text.slice(block.start + 1, close);
     if (!body.trim()) { warn(block.start, close + 1, "Empty {} has no options"); return; }
+    if (!block.canPick) warn(block.start, close + 1, "All weights are 0: nothing is picked");
     if (block.low !== null && block.low > block.options) {
       warn(block.start, close + 1, `Count ${block.low} is larger than the ${block.options} option(s)`);
     }
@@ -234,7 +250,7 @@ export function tokenize(text, known = null) {
     if (ch === "[") {
       let m = sticky(IF_RE, text, i);
       if (m) {
-        stack.push({ kind: "if", start: i, head: true });
+        stack.push({ kind: "if", start: i, head: true, end: closingBracket(text, i + 3) });
         add("ifKw", i, i + 3);
         i += 3; continue;
       }
@@ -268,8 +284,9 @@ export function tokenize(text, known = null) {
       let k = stack.length - 1;
       while (k >= 0 && stack[k].kind === "brace") k--;
       if (k < 0) { i++; continue; } // a plain "]" in prose
-      for (let j = stack.length - 1; j > k; j--) error(stack[j].start, stack[j].start + 1, unclosedMsg(stack[j]));
       const frame = stack[k];
+      if (frame.kind === "if" && frame.end > i) { i++; continue; } // closes a "[" inside the branch
+      for (let j = stack.length - 1; j > k; j--) error(stack[j].start, stack[j].start + 1, unclosedMsg(stack[j]));
       if (frame.kind === "if" && !frame.colon) error(frame.start, frame.start + 3, "[if needs a ':' after the condition");
       add(frame.kind === "if" ? "ifKw" : "fn", i, i + 1);
       stack.length = k;

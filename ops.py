@@ -9,9 +9,9 @@ import random
 import re
 
 try:  # inside ComfyUI this is a package; top-level "nodes" is ComfyUI's own
-    from .nodes import GLOBAL_CACHE, GLOBAL_INDEX, read_file_lines
+    from .nodes import WEIGHT_RE, clear_caches, if_blocks, read_file_lines, read_text
 except ImportError:  # tests import the pack's modules top-level
-    from nodes import GLOBAL_CACHE, GLOBAL_INDEX, read_file_lines
+    from nodes import WEIGHT_RE, clear_caches, if_blocks, read_file_lines, read_text
 
 
 def tidy(items):
@@ -154,8 +154,7 @@ def save_lines(path, text, mode="add new lines"):
     """Write lines to path; returns every line of the file afterwards (as Load would read it)."""
     existing = ""
     if mode != "replace file" and os.path.exists(path):
-        with open(path, encoding="utf8") as f:
-            existing = f.read()
+        existing = read_text(path)
     new = tidy((text or "").splitlines())
     if mode == "add new lines":
         seen = set(read_file_lines(io.StringIO(existing)))
@@ -174,13 +173,11 @@ def save_lines(path, text, mode="add new lines"):
 
 def clear_wildcard_caches():
     """Same reset as POST /ab_wildcard/refresh, so __name__ sees a saved file at once."""
-    GLOBAL_CACHE.clear()
-    GLOBAL_INDEX.update(built=False, files=set(), entries={})
+    clear_caches()
 
 
 def load_lines(path):
-    with open(path, encoding="utf8") as f:
-        return read_file_lines(f)
+    return read_file_lines(io.StringIO(read_text(path)))
 
 
 # --- extract: big prompt -> wildcard files ---------------------------------------------
@@ -244,7 +241,9 @@ def _top_blocks(text):
 
 
 def _flat(content):
-    """content with nested {…} blanked out, same length, so top-level | and markers line up."""
+    """content with nested {…} and [if …] blanked out, same length, so top-level | and markers line up."""
+    for start, end, *_ in if_blocks(content):
+        content = content[:start] + " " * (end - start) + content[end:]
     out, depth = [], 0
     for c in content:
         if c == "{":
@@ -268,6 +267,8 @@ def _classify(content):
     rest, rest_flat = content[m.end():], flat[m.end():]
     if "$$" in rest_flat:
         return None, "custom separator or a count files can't take"
+    if any(WEIGHT_RE.match(o) for o in rest_flat.split("|")):
+        return None, "weighted"
     if not seq and count is None:
         if "::" in flat:
             return None, "weighted"

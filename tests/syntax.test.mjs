@@ -146,6 +146,14 @@ assert.equal(replaceAll("$color $Color", "$color", "$tint"), "$tint $tint");
 assert.equal(replaceAll("a b", "a", "$&$$"), "$&$$ b");
 assert.equal(replaceAll("abc", "", "x"), "abc");
 
+// --- weights with a count, in sequences, all zero; brackets inside [if] ---
+assert.deepEqual(toks("{2$$3::a|b}"), ["brace:{", "count:2$$", "weight:3::", "pipe:|", "brace:}"]);
+assert.deepEqual(diags("{2$$3::a|b} {0::a|b} {50%a|b} {50%a}"), []);
+assert.deepEqual(diags("{0::a|0::b}"), ["warning:All weights are 0: nothing is picked"]);
+assert.deepEqual(diags("{~3::a|b}"), ["warning:A weight has no effect in {~…}: the options go by turn"]);
+assert.deepEqual(toks("[if a : [red] | b]"), ["ifKw:[if", "ifSep::", "pipe:|", "ifKw:]"]);
+assert.deepEqual(diags("[if a : [gen spin: b] | <[c]>] [if a : [ b]"), []);
+
 // --- every shipped example text: no diagnostics ---
 const wfDir = new URL("../example_workflows/", import.meta.url);
 let n = 0;

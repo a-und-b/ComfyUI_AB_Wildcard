@@ -46,6 +46,7 @@ __~colors__             step through the lines of a file (also __@…__, __!…_
 $hair = {red|black}     pick once, reuse with $hair
 $hair.upper             also .lower .title .clean
 [if $hair=red AND NOT dark : freckles | plain]
+[if $hair!=red : …]     not equal; a plain word is found as a whole word
 ```
 
 ### Tags, LoRAs, comments
