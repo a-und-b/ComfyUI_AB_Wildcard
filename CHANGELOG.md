@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.16.0
+
+- **Cards:** choices, wildcards, variables and `[if …]` in `Prefix` and `Suffix` are resolved now. They went into the prompt as typed before. The rest of the prompt keeps its result per seed.
+- **`<` as text:** in `I <3 you, __color__` the wildcard after the `<` was not resolved. A `<` now opens a token only if its `>` comes before the next `<` or `__`, so the mixed form `<name__` is text now. `1 < 2 * 3 > 4` no longer disappears: a `<…>` pattern that fits no file stays as typed.
+- **Variable names** can hold any letter: `$größe = {klein|groß}`. The same goes for `globals.yaml` and CSV columns; a column `Größe` used to be `$Gr_e`, and that name still works.
+
 ## 1.15.0
 
 - **Preview.** The new button **Preview 10 prompts** on AB Wildcard shows what the next 10 runs would give, without generating anything. It updates while you type, marks the prompt of the next run, and **Use seed** picks one. The prompt of the last run is on top.

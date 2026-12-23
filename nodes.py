@@ -51,7 +51,7 @@ def parse_tag(tag):
     return tag
 
 # A "$name=value" line, as produced by CSV wildcard rows.
-ASSIGN_LINE_RE = re.compile(r'^\s*\$[A-Za-z0-9_]+\s*=')
+ASSIGN_LINE_RE = re.compile(r'^\s*\$\w+\s*=')
 
 def csv_row_to_assignments(row):
     """CSV row -> one '$col=value' per line.
@@ -60,14 +60,16 @@ def csv_row_to_assignments(row):
     block is wrapped in newlines: text before the token must not hide the first
     assignment, text after it must not be swallowed by the last one.
     A column title that is no variable name is made one ("hair color" -> $hair_color).
+    Up to 1.15 only a-z counted as letters ("Größe" -> $Gr_e): that name still works.
     Cells missing in a short row are empty; cells beyond the header are ignored.
     """
-    lines = []
-    for title, value in row.items():
-        name = re.sub(r'[^A-Za-z0-9_]+', '_', (title or "").strip()).strip('_')
-        if name:
-            lines.append(f"${name}={' '.join((value or '').split())}")
-    return "\n" + "\n".join(lines) + "\n"
+    values = {}
+    for other_letters in (r'[^A-Za-z0-9_]+', r'\W+'):  # the real name wins over an old one
+        for title, value in row.items():
+            name = re.sub(other_letters, '_', (title or "").strip()).strip('_')
+            if name:
+                values[name] = ' '.join((value or '').split())
+    return "\n" + "\n".join(f"${name}={value}" for name, value in values.items()) + "\n"
 
 def strip_inline_comment(text):
     """Drop '#' comments line by line; '$name=value' lines keep any '#' in the value."""
@@ -995,12 +997,15 @@ class TagSelector:
             item = item.split('#')[0].strip()
         return item
 
-    def get_prefixes_and_suffixes(self, prompt):
-        """Affixes of the cards whose text is in the finished prompt, once per card."""
+    def get_prefixes_and_suffixes(self, prompt, done):
+        """Affixes of the cards whose text is in the finished prompt, once per card.
+        `done`: titles of the cards that have theirs already; the new ones are added."""
         cards = {}
         for number in sorted({int(n) for n in CARD_MARK_RE.findall(prompt)}):
             card = self.picked_cards[number]
-            cards.setdefault(card['title'], card)
+            if card['title'] not in done:
+                cards.setdefault(card['title'], card)
+        done.update(cards)
         return {
             'prefixes': [p for c in cards.values() for p in c['prefixes']],
             'suffixes': [x for c in cards.values() for x in c['suffixes']],
@@ -1009,14 +1014,21 @@ class TagSelector:
 class TagReplacer:
     def __init__(self, tag_selector):
         self.tag_selector = tag_selector
-        self.wildcard_regex = re.compile(r'(__|<)(.*?)(__|>)')
+        # <lora:…> is matched first and stays as it is, whatever its name holds. A "<" opens a
+        # token only if its ">" comes before another "<" or "__": in "I <3 you, __color__" it is text.
+        self.wildcard_regex = re.compile(
+            r'<(?:lora|lyco):[^<>\n]*>|(?:__(?P<file>.*?)(?:__|>)|<(?P<angle>(?:(?!__)[^<>\n])*)>)', re.IGNORECASE)
         self.clean_regex = re.compile(r'\[clean:(.*?)\]', re.IGNORECASE)
         self.shuffle_regex = re.compile(r'\[shuffle:(.*?)\]', re.IGNORECASE)
 
     def replace_wildcard(self, matches):
-        if not matches or len(matches.groups()) != 3:
-            return ""
-        match = strip_marks(matches.group(2))
+        match = matches['file'] if matches['file'] is not None else matches['angle']
+        if match is None:  # <lora:…>
+            return matches.group(0)
+        match = strip_marks(match)
+        if matches['angle'] and re.search(r'[*?]', match) and not re.search(r'[:\[]', match) \
+                and not self.tag_selector.tag_loader.get_glob_matches(parse_tag(match)):
+            return matches.group(0)  # "1 < 2 * 3 > 4" is no file pattern
         if not match:
             return ""
         
@@ -1279,9 +1291,9 @@ class ConditionalReplacer:
 class VariableReplacer:
     def __init__(self):
         # One line each: an empty value ("$a =") must not reach into the next line
-        self.assign_regex = re.compile(r'^\$([a-zA-Z0-9_]+)[^\S\n]*=[^\S\n]*(.*?)$', re.MULTILINE)
+        self.assign_regex = re.compile(r'^\$(\w+)[^\S\n]*=[^\S\n]*(.*?)$', re.MULTILINE)
         # Not after another "$": in {2$$red|blue} and __2$$colors__ the name is no variable
-        self.use_regex = re.compile(r'(?<!\$)\$([a-zA-Z0-9_]+)((?:\.[a-zA-Z_]+)*)')
+        self.use_regex = re.compile(r'(?<!\$)\$(\w+)((?:\.[a-zA-Z_]+)*)')
         # Same head shape as ConditionalReplacer.regex: "[if <condition> :"
         self.if_head_regex = re.compile(r'\[if\s+[^:|\]]+?\s*:', re.IGNORECASE)
         self.variables = {}
@@ -1318,17 +1330,28 @@ class VariableReplacer:
                 break
         return text
 
+    def split_name(self, word):
+        """(variable, text right behind it). Chinese and Japanese put no space after a name:
+        "$color的" is $color plus a character, unless a variable $color的 exists."""
+        if word not in self.variables:
+            short = re.match(r'[A-Za-z0-9_]*', word).group(0)
+            if short in self.variables:
+                return short, word[len(short):]
+        return word, ""
+
     def use_names(self, text):
-        return {m.group(1) for m in self.use_regex.finditer(text)}
+        return {self.split_name(m.group(1))[0] for m in self.use_regex.finditer(text)}
 
     def replace_variables(self, text):
         def _replace_use(match):
-            var_name = match.group(1)
+            var_name, behind = self.split_name(match.group(1))
             methods_str = match.group(2) 
             
             value = self.variables.get(var_name)
             if value is None:
                 return match.group(0)
+            if behind:
+                return value + behind + methods_str
             
             if methods_str:
                 methods = methods_str.split('.')[1:]
@@ -1487,32 +1510,38 @@ class ABWildcardNode:
         globals_dict = tag_loader.load_globals()
         variable_replacer.load_globals(globals_dict)
 
-        prompt = sequence.tag_decks(text)
-        previous_prompt = ""
-        iterations = 0
+        def resolve(prompt):
+            previous_prompt = ""
+            iterations = 0
+            prompt = sequence.tag_decks(prompt)
+            while previous_prompt != prompt and iterations < 50:
+                previous_prompt = prompt
+                prompt = variable_replacer.store_variables(prompt, tag_replacer, dynamic_replacer)
+                tag_selector.update_variables(variable_replacer.variables)
+                prompt = variable_replacer.replace_variables(prompt)
+                prompt = tag_replacer.replace(prompt)
+                prompt = dynamic_replacer.replace(prompt)
+                iterations += 1
+            return prompt
+
         tag_selector.clear_seeded_values()
         # Share the live dict up front: an assignment like "$b = <[ $a and Shade]>"
         # is resolved inside store_variables, before the loop body syncs it.
         tag_selector.update_variables(variable_replacer.variables)
 
-        while previous_prompt != prompt and iterations < 50:
-            previous_prompt = prompt
-            prompt = variable_replacer.store_variables(prompt, tag_replacer, dynamic_replacer)
-            tag_selector.update_variables(variable_replacer.variables)
-            prompt = variable_replacer.replace_variables(prompt)
-            prompt = tag_replacer.replace(prompt)
-            prompt = dynamic_replacer.replace(prompt)
-            iterations += 1
-            
-        # FIX: PASS VARIABLES TO CONDITIONAL REPLACER
-        prompt = conditional_replacer.replace(prompt, variable_replacer.variables)
-        
-        additions = tag_selector.get_prefixes_and_suffixes(prompt)
+        prompt = conditional_replacer.replace(resolve(text), variable_replacer.variables)
+
+        # Prefix and Suffix of the cards in the prompt. They can hold syntax too, and an [if word]
+        # in them looks at the whole prompt. A card picked in one brings its own: next round.
+        done = set()
+        while True:
+            additions = tag_selector.get_prefixes_and_suffixes(prompt, done)
+            if not additions['prefixes'] and not additions['suffixes']:
+                break
+            parts = [resolve(str(p)) for p in additions['prefixes']] + [prompt]
+            parts += [resolve(str(s)) for s in additions['suffixes']]
+            prompt = conditional_replacer.replace(", ".join(parts), variable_replacer.variables)
         prompt = strip_marks(prompt)
-        if additions['prefixes']:
-            prompt = ", ".join(additions['prefixes']) + ", " + prompt
-        if additions['suffixes']:
-            prompt = prompt + ", " + ", ".join(additions['suffixes'])
 
         # Clean up formatting
         prompt = re.sub(r',(?:\s*,)+', ',', prompt)

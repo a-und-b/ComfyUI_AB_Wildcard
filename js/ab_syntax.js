@@ -11,9 +11,10 @@
 //   angle, lora, tagDelim, tagOp, brace, seqMode, count, prob, weight, pipe,
 //   ifKw, ifSep, fn.
 
-const NAME = "[A-Za-z0-9_]+";
-const VAR_RE = new RegExp(`\\$(${NAME})((?:\\.[A-Za-z_]+)*)`, "y");
-const ASSIGN_RE = new RegExp(`\\$(${NAME})(\\s*)=`, "y");
+const LETTER = "[\\p{L}\\p{N}_]"; // Python's \w
+const NAME = `${LETTER}+`;
+const VAR_RE = new RegExp(`\\$(${NAME})((?:\\.[A-Za-z_]+)*)`, "uy");
+const ASSIGN_RE = new RegExp(`\\$(${NAME})(\\s*)=`, "uy");
 const COUNT_RE = /\s*\d+(?:\s*-\s*\d+)?\s*\$\$(?:[^|{}$]*\$\$)?/y;
 const PROB_RE = /\d+(?:\.\d+)?%/y;
 const WEIGHT_RE = /\d+(?:\.\d+)?::/y;
@@ -64,6 +65,15 @@ export function tokenize(text, known = null) {
   const error = (start, end, message) => diag("error", start, end, message);
   const warn = (start, end, message) => diag("warning", start, end, message);
   const seenDecks = new Map(); // normalized {!…} content -> true
+  const defined = new Set(known?.globals || []);
+  for (const m of text.matchAll(new RegExp(`^\\s*\\$(${NAME})\\s*=`, "gmu"))) defined.add(m[1]);
+
+  // Length of the variable matched by VAR_RE. "$color的" is $color with a character right
+  // behind it, unless $color的 exists (nodes.py, VariableReplacer.split_name).
+  function varLength(m) {
+    const short = /^[A-Za-z0-9_]*/.exec(m[1])[0];
+    return !defined.has(m[1]) && defined.has(short) ? 1 + short.length : m[0].length;
+  }
 
   // Per-line comment ranges and line-start positions.
   const comments = new Map(); // comment start -> end
@@ -123,7 +133,7 @@ export function tokenize(text, known = null) {
       if (ch === "[" || ch === "]") { add("tagDelim", i, i + 1); i++; continue; }
       if (ch === "$") {
         const m = sticky(VAR_RE, text, i);
-        if (m && i + m[0].length <= close) { add("variable", i, i + m[0].length); i += m[0].length; continue; }
+        if (m && i + m[0].length <= close) { const n = varLength(m); add("variable", i, i + n); i += n; continue; }
       }
       const op = sticky(TAG_OP_RE, text, i);
       if (op && (i === open + 1 || !/\w/.test(text[i - 1]) || op[0] === "--" || /[()]/.test(op[0]))) {
@@ -181,7 +191,7 @@ export function tokenize(text, known = null) {
     if (ch === "$") {
       if (text[i + 1] === "$") { i += 2; continue; } // "$$" of a count, not a variable
       const m = sticky(VAR_RE, text, i);
-      if (m) { add("variable", i, i + m[0].length); i += m[0].length; continue; }
+      if (m) { const n = varLength(m); add("variable", i, i + n); i += n; continue; }
       i++; continue;
     }
 
@@ -209,11 +219,13 @@ export function tokenize(text, known = null) {
         add("lora", i, close + 1);
         i = close + 1; continue;
       }
-      if (inner !== null && inner.length && (inner.includes("[") || (inner === inner.trim() && !inner.includes("__")))) {
+      // As in the engine: another "<" or a "__" before the ">" means this "<" is only text.
+      const whole = inner !== null && !inner.includes("<");
+      if (whole && inner.length && !inner.includes("__") && (inner.includes("[") || inner === inner.trim())) {
         scanAngle(i, close);
         i = close + 1; continue;
       }
-      if (text[i + 1] === "[") error(i, i + 2, "Unclosed <[ … ]>");
+      if (text[i + 1] === "[" && !whole) error(i, i + 2, "Unclosed <[ … ]>");
       i++; continue;
     }
 
@@ -320,10 +332,10 @@ function checkNames(text, tokens, known, warn) {
 
   for (const t of tokens) {
     if (t.type === "variable") {
-      const name = /^\$([A-Za-z0-9_]+)/.exec(text.slice(t.start, t.end))[1];
+      const name = text.slice(t.start + 1, t.end).split(".")[0];
       // CSV wildcards and cards can define variables the frontend cannot see;
       // a leading digit is a price like "$5", not a variable.
-      if (!usesWildcard && /^[A-Za-z_]/.test(name) && !defined.has(lower(name))) {
+      if (!usesWildcard && !/^\p{N}/u.test(name) && !defined.has(lower(name))) {
         warn(t.start, t.end, `$${name} is never assigned`);
       }
     } else if (t.type === "lora" && known?.loras) {
@@ -416,7 +428,6 @@ export const MODIFIERS = ["clean", "upper", "lower", "title"];
 // What stands before a wildcard name inside its token, in the engine's order: a seed
 // (#7$$), or a sequence mode (~ @ !) and/or a count (2$$, 1-3$$).
 const NAME_HEAD_RE = /^(?:#[0-9|]+\$\$|[~@!]?(?:(?:\d+|\d*-\d*)\$\$)?)/;
-const LETTER = "[\\p{L}\\p{N}_]";
 const re = (src) => new RegExp(src, "iu");
 
 // What is the user typing at the cursor? `before` / `after`: the text on either side of it.
@@ -439,10 +450,10 @@ export function completionContext(before, after = "") {
     const name = ahead("[^<>:]*(?=[:>])"); // the tag goes on: keep its strength
     return make("lora", m[1].trimStart(), m.index, name, "<lora:", /^[:>]/.test(rest.slice(name)) ? "" : ":1>");
   }
-  m = /\$[A-Za-z0-9_]+(?:\.[A-Za-z_]+)*(\.)([A-Za-z_]+)$/.exec(line);
+  m = re(`\\$${NAME}(?:\\.[A-Za-z_]+)*(\\.)([A-Za-z_]+)$`).exec(line);
   if (m) return make("modifier", m[2], line.length - m[2].length - 1, ahead("[A-Za-z_]*"), ".");
-  m = /(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)?$/.exec(line);
-  if (m) return make("variable", m[1] || "", m.index, m[1] ? ahead("[A-Za-z0-9_]*") : 0, "$");
+  m = re(`(?<!\\$)\\$((?!\\p{N})${NAME})?$`).exec(line);
+  if (m) return make("variable", m[1] || "", m.index, m[1] ? ahead(`${LETTER}*`) : 0, "$");
 
   // <[tag AND other]>: the term at the cursor
   m = /<\[([^\[\]<>]*)$/.exec(line);
