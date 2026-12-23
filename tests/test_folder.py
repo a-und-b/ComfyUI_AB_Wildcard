@@ -77,7 +77,7 @@ def test_absolute_inside_input_or_roots_allowed(tmp_path):
 
 @pytest.mark.parametrize("bad", ["/etc", "{tmp}/input2", "{tmp}/input/../secret"])
 def test_absolute_outside_refused(tmp_path, bad):
-    with pytest.raises(ValueError, match="AB_IMAGE_FOLDERS"):
+    with pytest.raises(ValueError, match="ab_image_folders in ComfyUI's extra_model_paths.yaml"):
         f.resolve_folder(bad.format(tmp=tmp_path), str(tmp_path / "input"), [str(tmp_path / "output")])
 
 
@@ -86,11 +86,12 @@ def test_empty_refused(tmp_path):
         f.resolve_folder("  ", str(tmp_path))
 
 
-def test_allowed_roots_from_env(monkeypatch):
-    monkeypatch.setenv(f.FOLDERS_ENV, os.pathsep.join(["/shoots", " ", "~/pics"]))
-    assert f.allowed_roots("/out") == ["/out", "/shoots", os.path.expanduser("~/pics")]
-    monkeypatch.delenv(f.FOLDERS_ENV)
-    assert f.allowed_roots("/out") == ["/out"]
+def test_roots_from_extra_model_paths(monkeypatch):
+    fp = types.SimpleNamespace(get_output_directory=lambda: "/out", folder_names_and_paths={})
+    monkeypatch.setattr(f, "folder_paths", fp)
+    assert f._roots() == ["/out"]
+    fp.folder_names_and_paths["ab_image_folders"] = (["/shoots", "/pics"], set())
+    assert f._roots() == ["/out", "/shoots", "/pics"]
 
 
 # --- listing ----------------------------------------------------------------------

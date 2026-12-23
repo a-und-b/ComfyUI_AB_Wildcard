@@ -38,6 +38,7 @@ if "folder_paths" not in sys.modules:
     fp.base_path = os.path.join(ROOT, "tests", "_no_root")
     fp.models_dir = os.path.join(ROOT, "tests", "_no_models")
     fp.get_folder_paths = lambda *_a, **_k: []
+    fp.folder_names_and_paths = {}
     sys.modules["folder_paths"] = fp
 
 # --- stub: comfy_api.latest.io (pytest imports the pack's __init__, which imports

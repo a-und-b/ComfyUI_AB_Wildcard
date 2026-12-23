@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.1
+
+- **AB Image from Folder:** folders outside `ComfyUI/input` and `ComfyUI/output` are now listed under `ab_image_folders` in ComfyUI's `extra_model_paths.yaml`. The environment variable `AB_IMAGE_FOLDERS` is no longer read; if you set it, move its folders there (see [Images from a Folder](README.md#images-from-a-folder)). The Comfy Registry scanner flagged 1.13.0 for reading an environment variable.
+
 ## 1.14.0
 
 Bug fixes and a better autocomplete for AB Wildcard. **Some saved prompts give a different result for the same seed**, because these picks were wrong or not reproducible before:

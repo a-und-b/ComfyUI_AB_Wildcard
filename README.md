@@ -204,7 +204,16 @@ AB Image from Folder ─image→ your workflow (img2img, upscale, IPAdapter …)
 ```
 
 - `folder`: a folder inside `ComfyUI/input` (`shoot_01`), or an absolute path on the machine ComfyUI runs on. The images have to be there; on a remote ComfyUI, copy them over first.
-- Absolute paths work inside `ComfyUI/input` and `ComfyUI/output`. For any other folder, set the environment variable `AB_IMAGE_FOLDERS` before starting ComfyUI, several folders separated by `:` (`;` on Windows): `export AB_IMAGE_FOLDERS="/Volumes/shoots:~/Pictures/refs"`. The node's thumbnails are served over ComfyUI's web server, so without this limit a ComfyUI started with `--listen` would show any folder to anyone on the network.
+- Absolute paths work inside `ComfyUI/input` and `ComfyUI/output`. Any other folder has to be listed under `ab_image_folders` in ComfyUI's `extra_model_paths.yaml`, one per line; then restart ComfyUI:
+
+  ```yaml
+  my_images:
+      ab_image_folders: |
+          /Volumes/shoots
+          /Users/me/Pictures/refs
+  ```
+
+  Write full paths, `~` does not work there. The file is in the ComfyUI folder (copy `extra_model_paths.yaml.example` if there is none); ComfyUI Desktop has its own, `extra_models_config.yaml`. Up to 1.14.0 this was the environment variable `AB_IMAGE_FOLDERS`, which is no longer read. The node's thumbnails are served over ComfyUI's web server, so without this limit a ComfyUI started with `--listen` would show any folder to anyone on the network.
 - `pick`:
   - **in order** — file 1, 2, 3 … and back to 1. To run a whole folder, set Batch count to the node's `count`.
   - **shuffled, no repeats** — every image once per round, in a shuffled order (like `{!…}`).
