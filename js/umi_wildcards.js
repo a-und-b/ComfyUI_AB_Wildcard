@@ -245,6 +245,7 @@ const HELP_HTML = `
                     <li>This node outputs processed <strong>String (Text)</strong> for your prompts.</li>
                     <li>Connect <strong>Text Output</strong> &#10142; <strong>CLIP Text Encode</strong>.</li>
                     <li>Use with any ComfyUI workflow that accepts text input.</li>
+                    <li><strong>Preview 10 prompts</strong> shows what the next runs give, without generating.</li>
                 </ul>
             </div>
             

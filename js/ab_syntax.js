@@ -518,3 +518,20 @@ export function replaceAll(text, query, with_) {
   if (!query) return text;
   return text.replace(literalRe(query), () => with_);
 }
+
+// --- preview (js/ab_preview.js) ---
+
+const SEED_MAX = 2 ** 50; // where ComfyUI's own seed control stops
+
+// The seeds of the next `count` runs, `seed` first. control: the seed's "control after
+// generate". With "fixed" every run would be the same, so the following seeds stand in.
+export function nextSeeds(seed, control, count, random = Math.random) {
+  const seeds = [seed];
+  while (seeds.length < count) {
+    const last = seeds[seeds.length - 1];
+    const next = control === "randomize" ? Math.floor(random() * SEED_MAX) : last + (control === "decrement" ? -1 : 1);
+    if (next < 0 || next > Math.max(SEED_MAX, seed)) break;
+    seeds.push(next);
+  }
+  return seeds;
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.0
+
+- **Preview.** The new button **Preview 10 prompts** on AB Wildcard shows what the next 10 runs would give, without generating anything. It updates while you type, marks the prompt of the next run, and **Use seed** picks one. The prompt of the last run is on top.
+- `POST /ab_wildcard/preview` does the same for scripts.
+- Each run has its own random generator, so previews and other nodes can't influence a running prompt. Same text and seed give the same prompt as in 1.14.
+
 ## 1.14.1
 
 - **AB Image from Folder:** folders outside `ComfyUI/input` and `ComfyUI/output` are now listed under `ab_image_folders` in ComfyUI's `extra_model_paths.yaml`. The environment variable `AB_IMAGE_FOLDERS` is no longer read; if you set it, move its folders there (see [Images from a Folder](README.md#images-from-a-folder)). The Comfy Registry scanner flagged 1.13.0 for reading an environment variable.

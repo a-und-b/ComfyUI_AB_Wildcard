@@ -47,7 +47,7 @@ Most wildcard nodes pick a random line and stop. Once a prompt needs logic — t
 | An LLM that rewrites only one part | `[gen spin: red silk dress]` + **AB LLM Prep / Apply** |
 | Presets in every prompt | `$quality` from `globals.yaml` |
 
-**In the editor:** [autocomplete](#finding-wildcards-autocomplete--dropdowns) for wildcards, tags, variables and LoRAs · [syntax highlighting with error marks](#syntax-highlighting-and-diagnostics) · [find and replace, and search inside your wildcard files](#find-and-replace).
+**In the editor:** [preview of the next 10 prompts](#preview) · [autocomplete](#finding-wildcards-autocomplete--dropdowns) for wildcards, tags, variables and LoRAs · [syntax highlighting with error marks](#syntax-highlighting-and-diagnostics) · [find and replace, and search inside your wildcard files](#find-and-replace).
 
 **In the graph:** [save, load and filter wildcard files](#wildcard-files-and-text-tools) with node inputs and outputs, turn a long prompt into wildcard files, mix prompt pieces by chance, and [load one image per run from a folder](#images-from-a-folder) with the same seed logic.
 
@@ -357,6 +357,18 @@ Two ways to insert tokens without memorizing names:
 
 Works in both the classic and **Nodes 2.0 (Vue)** renderer. Use **Refresh
 Wildcards** after adding files.
+
+---
+
+## Preview
+
+**Preview 10 prompts** on the node shows what the next 10 runs would give, without generating anything.
+
+- The list follows the seed and its *control after generate*: with `increment` the next seeds, with `randomize` the current seed plus nine random ones, with `fixed` the current seed and the ones after it. **next run** marks the prompt the next run gives.
+- It updates while you type. "7 of 10 different" tells you how much a prompt varies. **10 more** adds the following seeds.
+- **Use seed** sets the seed to that prompt, **Copy** copies the text.
+- **Last run**, on top, is the prompt the last run in this browser tab used.
+- A seed linked from a primitive node works too. If the text itself comes from another node, there is nothing to preview before the run.
 
 ---
 
