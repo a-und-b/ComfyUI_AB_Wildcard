@@ -187,6 +187,7 @@ Grids: `{@…}` blocks plus seeds `0 … N-1` (one queued prompt per seed) give 
 |---|---|
 | `GET /ab_wildcard/wildcards` | `{"wildcards": [...], "tags": [...], "globals": [...]}` — file keys and card titles, card tags, `globals.yaml` variable names |
 | `GET /ab_wildcard/search?q=emerald` | `{"results": [{"token", "kind": "file"\|"card", "preview", "more"}]}`, max 50 |
+| `POST /ab_wildcard/preview` with `{"text": "…", "seeds": [1, 2]}` | `{"results": ["…", "…"]}` — what `ABWildcardNode` gives per seed, max 100, nothing is queued |
 | `POST /ab_wildcard/refresh` | rebuilds the index after files changed outside the graph |
 
 Use only names from `/ab_wildcard/wildcards`. **An unknown `__name__` is not an

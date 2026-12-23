@@ -11,6 +11,12 @@ the same prompt. The full guide, with examples, is in the README on GitHub.
 - **seed**: same text + same seed = same prompt. Set it to `increment` to step
   through `{~…}`, `{@…}` and `{!…}` blocks, one step per queued run.
 
+## Preview
+
+**Preview 10 prompts** shows what the next 10 runs would give, without
+generating anything. It updates while you type; **Use seed** picks one of them.
+The prompt of the last run is on top.
+
 ## Outputs
 
 - **text**: the expanded prompt.

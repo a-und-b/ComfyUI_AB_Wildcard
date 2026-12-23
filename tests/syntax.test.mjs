@@ -1,7 +1,7 @@
 // Run: node tests/syntax.test.mjs   (plain assert, no framework)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { tokenize, completionContext, completionEdit, insertionText, variableNames, findMatches, replaceAll,
+import { tokenize, completionContext, completionEdit, insertionText, nextSeeds, variableNames, findMatches, replaceAll,
   parseLoraSpec, loraMatches, loraInsertNames } from "../js/ab_syntax.js";
 
 const toks = (t) => tokenize(t).tokens.map((k) => `${k.type}:${t.slice(k.start, k.end)}`);
@@ -178,6 +178,13 @@ assert.equal(insertionText("{", "|b}", "__x__"), "__x__");
 assert.equal(insertionText("", "", "__x__"), "__x__");
 assert.deepEqual(variableNames("a $late\n$late = {x}\n$Late = y", ["quality"]), ["quality", "late"]);
 assert.deepEqual(variableNames("# $x = 1\n$y = 2"), ["y"]);
+
+// --- preview seeds ---
+assert.deepEqual(nextSeeds(5, "increment", 3), [5, 6, 7]);
+assert.deepEqual(nextSeeds(5, "fixed", 3), [5, 6, 7]);
+assert.deepEqual(nextSeeds(5, undefined, 3), [5, 6, 7]);
+assert.deepEqual(nextSeeds(1, "decrement", 5), [1, 0], "never below 0");
+assert.deepEqual(nextSeeds(9, "randomize", 3, () => 0.5), [9, 2 ** 49, 2 ** 49]);
 
 // --- find and replace ---
 assert.deepEqual(findMatches("Red red RED", "red"), [{ start: 0, end: 3 }, { start: 4, end: 7 }, { start: 8, end: 11 }]);

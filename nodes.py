@@ -248,8 +248,9 @@ class SequenceContext:
       !  deck:   shuffled order, each option once per round of n runs
       ~k$$      window: k options in a row, next k on the next run
 
-    Uses its own RNG for the deck so the global random stream (used by every
-    plain {a|b} block) is never consumed.
+    `rng` is the run's stream for everything drawn at random ({a|b}, __file__, …). It
+    belongs to this run: a preview while a prompt runs, or another node, can't shift it.
+    The decks have their own, so they never consume from it.
     """
 
     def __init__(self, seed):
@@ -257,6 +258,7 @@ class SequenceContext:
             self.seed = abs(int(seed))
         except (TypeError, ValueError):
             self.seed = 0
+        self.rng = random.Random(self.seed)
         self.stride = 1
         self.decks = []
 
@@ -327,20 +329,20 @@ class SequenceContext:
 
     def window_count(self, range_str, n):
         low, high = parse_wildcard_range(range_str, n)
-        return low if low == high else random.randint(low, high)
+        return low if low == high else self.rng.randint(low, high)
 
 
-def process_wildcard_range(tag, lines):
+def process_wildcard_range(tag, lines, rng):
     if not lines:
         return ""
     if tag.startswith('#'):
         return None
     
     if isinstance(lines[0], dict):  # csv: each column is one variable, so one row
-        return csv_row_to_assignments(random.choice(lines))
+        return csv_row_to_assignments(rng.choice(lines))
 
     if "$$" not in tag:
-        selected = random.choice(lines)
+        selected = rng.choice(lines)
         if '#' in selected:
             selected = selected.split('#')[0].strip()
         return selected
@@ -348,16 +350,16 @@ def process_wildcard_range(tag, lines):
     range_str, tag_name = tag.split("$$", 1)
     try:
         low, high = parse_wildcard_range(range_str, len(lines))
-        num_items = random.randint(low, high)
+        num_items = rng.randint(low, high)
         if num_items == 0:
             return ""
             
-        selected = random.sample(lines, min(num_items, len(lines)))
+        selected = rng.sample(lines, min(num_items, len(lines)))
         selected = [line.split('#')[0].strip() if '#' in line else line for line in selected]
         return ", ".join(selected)
     except Exception as e:
         print(f"Error processing wildcard range: {e}")
-        selected = random.choice(lines)
+        selected = rng.choice(lines)
         if '#' in selected:
             selected = selected.split('#')[0].strip()
         return selected
@@ -829,7 +831,7 @@ class TagSelector:
 
     def get_tag_choice(self, parsed_tag, tags):
         if isinstance(tags, list) and len(tags) > 0 and isinstance(tags[0], dict):
-            return csv_row_to_assignments(random.choice(tags))
+            return csv_row_to_assignments(self.sequence.rng.choice(tags))
 
         if not isinstance(tags, list):
             return ""
@@ -837,14 +839,14 @@ class TagSelector:
         seed_match = re.match(r'#([0-9|]+)\$\$(.*)', parsed_tag)
         if seed_match:
             seed_options = seed_match.group(1).split('|')
-            chosen_seed = random.choice(seed_options)
+            chosen_seed = self.sequence.rng.choice(seed_options)
             
             if chosen_seed in self.seeded_values:
                 selected = self.seeded_values[chosen_seed]
                 return self.resolve_wildcard_recursively(selected, chosen_seed)
             
             unused = [t for t in tags if t not in self.used_values]
-            selected = random.choice(unused) if unused else random.choice(tags)
+            selected = self.sequence.rng.choice(unused) if unused else self.sequence.rng.choice(tags)
             
             self.seeded_values[chosen_seed] = selected
             self.used_values[selected] = True
@@ -855,13 +857,13 @@ class TagSelector:
             selected = tags[0]
         else:
             unused = [t for t in tags if t not in self.used_values]
-            selected = random.choice(unused) if unused else random.choice(tags)
+            selected = self.sequence.rng.choice(unused) if unused else self.sequence.rng.choice(tags)
 
         if selected:
             self.used_values[selected] = True
             card = self.tag_loader.get_entry_details(selected)
             if card:
-                return self.mark_card(random.choice(card['prompts']) if card['prompts'] else selected, card)
+                return self.mark_card(self.sequence.rng.choice(card['prompts']) if card['prompts'] else selected, card)
             if isinstance(selected, str) and '#' in selected:
                 selected = selected.split('#')[0].strip()
 
@@ -908,7 +910,7 @@ class TagSelector:
             seed_match = re.match(r'#([0-9|]+)\$\$(.*)', parsed_tag)
             seed_id = seed_match.group(1) if seed_match else None
             
-            selected_title = random.choice(candidates)
+            selected_title = self.sequence.rng.choice(candidates)
             if seed_id and seed_id in self.seeded_values:
                 selected_title = self.seeded_values[seed_id]
             elif seed_id:
@@ -916,7 +918,7 @@ class TagSelector:
                 
             card = self.tag_loader.get_entry_details(selected_title)
             if card:
-                text = random.choice(card['prompts']) if card['prompts'] else selected_title
+                text = self.sequence.rng.choice(card['prompts']) if card['prompts'] else selected_title
                 return self.mark_card(self.resolve_wildcard_recursively(text, seed_id), card)
             return self.resolve_wildcard_recursively(selected_title, seed_id)
         return ""
@@ -933,7 +935,7 @@ class TagSelector:
         if '*' in parsed_tag or '?' in parsed_tag:
             matches = self.tag_loader.get_glob_matches(parsed_tag)
             if matches:
-                random.shuffle(matches)
+                self.sequence.rng.shuffle(matches)
                 for selected_key in matches:
                     result = self.select(selected_key, groups)
                     if result and str(result).strip():
@@ -956,7 +958,7 @@ class TagSelector:
                         count = self.sequence.window_count(range_part, len(tags))
                         picked = [self._clean_seq_item(tags[i]) for i in self.sequence.window(len(tags), count, seq_mode, file_part.lower())]
                         return ", ".join(picked)
-                    return process_wildcard_range(parsed_tag, tags)
+                    return process_wildcard_range(parsed_tag, tags, self.sequence.rng)
 
         if parsed_tag.startswith('#'):
             if '$$' not in parsed_tag:
@@ -1042,7 +1044,7 @@ class TagReplacer:
         def _shuffle(match):
             content = match.group(1)
             items = [x.strip() for x in content.split(',')]
-            random.shuffle(items)
+            self.tag_selector.sequence.rng.shuffle(items)
             return ", ".join(items)
         
         def _clean(match):
@@ -1122,7 +1124,7 @@ class DynamicPromptReplacer:
         pool = [(w, item) for w, item in map(split_weight, variants) if w > 0]
         picked = []
         while pool and len(picked) < count:
-            i = random.choices(range(len(pool)), weights=[w for w, _ in pool])[0]
+            i = self.sequence.rng.choices(range(len(pool)), weights=[w for w, _ in pool])[0]
             picked.append(pool.pop(i)[1])
         return picked
 
@@ -1162,10 +1164,10 @@ class DynamicPromptReplacer:
             try:
                 chance = float(parts[0])
                 options = split_options(parts[1])
-                if random.random() * 100 < chance:
+                if self.sequence.rng.random() * 100 < chance:
                     return options[0]
                 elif len(options) > 1:
-                    return random.choice(options[1:])
+                    return self.sequence.rng.choice(options[1:])
                 else:
                     return ""
             except ValueError:
@@ -1184,16 +1186,16 @@ class DynamicPromptReplacer:
             
             variants = [s.strip() for s in split_options(variants_str)]
             low, high = parse_wildcard_range(range_str, len(variants))
-            count = random.randint(low, high)
+            count = self.sequence.rng.randint(low, high)
             if count <= 0:
                 return ""
             if any(WEIGHT_RE.match(v) for v in variants):
                 return separator.join(self.weighted_sample(variants, count))
-            selected = random.sample(variants, min(count, len(variants)))
+            selected = self.sequence.rng.sample(variants, min(count, len(variants)))
             return separator.join(selected)
 
         # Simple random choice
-        return random.choice([s.strip() for s in split_options(content)])
+        return self.sequence.rng.choice([s.strip() for s in split_options(content)])
 
     def replace(self, template):
         """
@@ -1393,7 +1395,7 @@ class ABWildcardNode:
         "The expanded prompt",
         "The prompt exactly as typed, nothing expanded or removed: to AB Wildcard Extract",
     )
-    FUNCTION = "process"
+    FUNCTION = "execute"
     CATEGORY = "AB/Text"
     SEARCH_ALIASES = ["wildcard", "dynamic prompt", "random prompt", "prompt variables", "__wildcard__"]
     COLOR = "#322947"
@@ -1430,18 +1432,11 @@ class ABWildcardNode:
         # without this ComfyUI reuses the old result.
         return wildcard_fingerprint()
 
-    def process(self, **kwargs):
-        # The expansion seeds Python's global `random` (every {a|b} pick draws from it).
-        # Put the global stream back afterwards: other nodes' randomness stays untouched.
-        # ponytail: global state swap; pass a random.Random through the replacers if
-        # another thread ever draws from `random` while a prompt expands.
-        state = random.getstate()
-        try:
-            return self._expand(**kwargs)
-        finally:
-            random.setstate(state)
+    def execute(self, **kwargs):
+        text, raw = self.process(**kwargs)
+        return {"ui": {"ab_text": [text]}, "result": (text, raw)}  # the node shows it (js/ab_preview.js)
 
-    def _expand(self, **kwargs):
+    def process(self, **kwargs):
         drop_stale_caches()
         # 1. EXTRACT INPUTS SAFELY (CRASH PROOFING)
         text = self.get_val(kwargs, "text", "", str)
@@ -1470,7 +1465,6 @@ class ABWildcardNode:
         # "__#" is restored with its underscores (they were lost before, issue #7).
         text = text.replace('<___UMI_HASH_PROTECT___', '<#').replace('___UMI_HASH_PROTECT___', '__#').replace('___AB_LORA_HASH___', '#')
 
-        random.seed(seed)
         sequence = SequenceContext(seed)
         
         options = {
@@ -1594,6 +1588,13 @@ def _names():
         "loras": _lora_files(),
     }
 
+PREVIEW_MAX = 100
+
+def preview_prompts(text, seeds):
+    """What the node gives for this text, one result per seed."""
+    node = ABWildcardNode()
+    return [node.process(text=text, seed=seed)[0] for seed in seeds[:PREVIEW_MAX]]
+
 # Reading many files takes a while: in a worker thread, so ComfyUI's server keeps answering.
 
 @server.PromptServer.instance.routes.get("/ab_wildcard/search")
@@ -1604,6 +1605,18 @@ async def search_route(request):
 @server.PromptServer.instance.routes.get("/ab_wildcard/wildcards")
 async def get_wildcards(request):
     return web.json_response(await asyncio.to_thread(_names))
+
+@server.PromptServer.instance.routes.post("/ab_wildcard/preview")
+async def preview_route(request):
+    """{"text": "…", "seeds": [1, 2]} -> {"results": ["…", "…"]}. Nothing is queued."""
+    try:
+        body = await request.json()
+        text, seeds = body["text"], body["seeds"]
+        if not isinstance(text, str) or not isinstance(seeds, list) or not all(type(s) is int for s in seeds):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"error": "expected {\"text\": string, \"seeds\": [integers]}"}, status=400)
+    return web.json_response({"results": await asyncio.to_thread(preview_prompts, text, seeds)})
 
 @server.PromptServer.instance.routes.post("/ab_wildcard/refresh")
 async def refresh_wildcards(request):
