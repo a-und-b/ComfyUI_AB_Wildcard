@@ -283,6 +283,7 @@ app.registerExtension({
             });
             button.label = `Preview ${COUNT} prompts`;
             button.serialize = false;
+            button.abLast = true; // umi_wildcards.js moves it to the end if this file was loaded first
             return r;
         };
 

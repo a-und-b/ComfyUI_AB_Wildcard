@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.16.1
+
+- **Preview 10 prompts** is always the last button on the node. Depending on which script the browser loaded first, it sat above **Refresh Wildcards**.
+- The example workflows Cascade, Sequences, Mix pieces and LLM edits have room for the new button; text was cut off or nodes overlapped.
+
 ## 1.16.0
 
 - **Cards:** choices, wildcards, variables and `[if …]` in `Prefix` and `Suffix` are resolved now. They went into the prompt as typed before. The rest of the prompt keeps its result per seed.
