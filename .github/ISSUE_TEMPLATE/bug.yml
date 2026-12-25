@@ -1,0 +1,61 @@
+name: Something is wrong
+description: A prompt gives the wrong result, or a node or the editor misbehaves.
+labels: [bug]
+body:
+  - type: textarea
+    id: prompt
+    attributes:
+      label: Prompt
+      description: The text in the node, as short as it can be and still show the problem. If a wildcard file or card is involved, add its relevant lines.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: seed
+    attributes:
+      label: Seed
+      description: The seed of a run that shows it. "any" is fine if it always happens.
+      placeholder: "42"
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+      description: The result, or the error message from the console. Screenshots help for editor problems.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AB Wildcard version
+      description: Shown in ComfyUI-Manager, or in `pyproject.toml` in the pack's folder. Does it still happen with the newest version?
+      placeholder: 1.16.1
+    validations:
+      required: true
+  - type: input
+    id: comfyui
+    attributes:
+      label: ComfyUI version
+      description: Settings → About. ComfyUI and frontend version, please.
+      placeholder: ComfyUI 0.50.0, frontend 1.62.3
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Nodes
+      description: For problems with the editor or the node itself. Nodes 2.0 is switched on or off in ComfyUI's menu.
+      options:
+        - Not sure
+        - Classic
+        - Nodes 2.0
+        - Both
+      default: 0
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A workflow (.json), your browser and system, other node packs involved.
