@@ -14,7 +14,7 @@
       ],
       "size": [
         520,
-        280
+        290
       ],
       "flags": {},
       "order": 0,
@@ -100,11 +100,11 @@
       "title": "2 \u00b7 Groups: {~2$$\u2026}",
       "pos": [
         0,
-        360
+        390
       ],
       "size": [
         520,
-        280
+        290
       ],
       "flags": {},
       "order": 2,
@@ -154,7 +154,7 @@
       "type": "PreviewAny",
       "pos": [
         600,
-        360
+        390
       ],
       "size": [
         400,
@@ -190,11 +190,11 @@
       "title": "3 \u00b7 Combinations: {@\u2026} {@\u2026}",
       "pos": [
         0,
-        690
+        750
       ],
       "size": [
         520,
-        280
+        290
       ],
       "flags": {},
       "order": 4,
@@ -244,7 +244,7 @@
       "type": "PreviewAny",
       "pos": [
         600,
-        690
+        750
       ],
       "size": [
         400,
@@ -280,11 +280,11 @@
       "title": "4 \u00b7 Deck: {!\u2026} (no repeats per round)",
       "pos": [
         0,
-        1020
+        1110
       ],
       "size": [
         520,
-        280
+        290
       ],
       "flags": {},
       "order": 6,
@@ -334,7 +334,7 @@
       "type": "PreviewAny",
       "pos": [
         600,
-        1020
+        1110
       ],
       "size": [
         400,
@@ -370,11 +370,11 @@
       "title": "5 \u00b7 Wildcard file: __@colors__",
       "pos": [
         0,
-        1350
+        1470
       ],
       "size": [
         520,
-        280
+        290
       ],
       "flags": {},
       "order": 8,
@@ -424,7 +424,7 @@
       "type": "PreviewAny",
       "pos": [
         600,
-        1350
+        1470
       ],
       "size": [
         400,
