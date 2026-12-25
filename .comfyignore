@@ -3,3 +3,5 @@
 scripts/
 tests/
 .github/
+# Shown by URL (README, Registry, Manager), not needed at runtime.
+assets/

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.16.2
+
+- New banner and icon in the ComfyUI Manager, the Registry and the README. The nodes are unchanged.
+
 ## 1.16.1
 
 - **Preview 10 prompts** is always the last button on the node. Depending on which script the browser loaded first, it sat above **Refresh Wildcards**.
