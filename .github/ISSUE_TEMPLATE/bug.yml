@@ -34,7 +34,7 @@ body:
     attributes:
       label: AB Wildcard version
       description: Shown in ComfyUI-Manager, or in `pyproject.toml` in the pack's folder. Does it still happen with the newest version?
-      placeholder: 1.16.1
+      placeholder: 1.16.2
     validations:
       required: true
   - type: input

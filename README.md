@@ -2,8 +2,6 @@
 
 # AB Wildcard: dynamic prompts and wildcards for ComfyUI
 
-**One prompt, a new variation on every run, and the parts still fit together.**
-
 <br />
 
 [![Star this repo](https://img.shields.io/github/stars/a-und-b/ComfyUI_AB_Wildcard?style=for-the-badge&logo=github&label=Star&color=yellow)](https://github.com/a-und-b/ComfyUI_AB_Wildcard/stargazers)
@@ -16,7 +14,8 @@
 
 <br />
 
-![One AB Wildcard prompt over five seeds: hair colour and place change, and freckles or sea fog appear only when they fit](example_workflows/ab-wildcard-cover.gif)
+<img src="assets/banner-readme.png" align="top" width="100%" alt="AB Wildcard: One prompt, a new variation on every run, and the parts still fit together.">
+<img src="example_workflows/ab-wildcard-cover.gif" align="top" width="100%" alt="One AB Wildcard prompt over five seeds: hair colour and place change, and freckles or sea fog appear only when they fit">
 
 ---
 
