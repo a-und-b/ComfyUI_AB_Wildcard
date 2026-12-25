@@ -683,6 +683,10 @@ app.registerExtension({
             }, { values: [LORA_PH] });
             loraWidget.serialize = false;
 
+            // ComfyUI loads the js files in no fixed order: the preview button stays the last one.
+            const last = self.widgets.findIndex(w => w.abLast);
+            if (last >= 0) self.widgets.push(...self.widgets.splice(last, 1));
+
             // Populate / refresh the picker lists from the extension's fetched data.
             const refreshPickers = () => {
                 wcWidget.options.values = [WC_PH, ...((ext && ext.wildcards) || [])];
