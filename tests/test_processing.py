@@ -397,9 +397,167 @@ def test_is_changed_follows_the_wildcard_files(wc_dir):
     first = nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1)
     assert nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1) == first
     f.write_text("a longer line", encoding="utf8")
-    assert nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1) != first
-    (wc_dir / "new.txt").write_text("x", encoding="utf8")
-    assert nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1) not in (first,)
+    second = nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1)
+    assert second != first
+    # Issue #22: adding or editing an unrelated file does not invalidate __pets__
+    unrelated = wc_dir / "new.txt"
+    unrelated.write_text("x", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1) == second
+    unrelated.write_text("much longer unrelated line", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="__pets__", seed=1) == second
+    # Prompts that DO reference new.txt (directly or via glob) see it
+    assert nodes.ABWildcardNode.IS_CHANGED(text="__new__", seed=1) != nodes.ABWildcardNode.IS_CHANGED(text="plain", seed=1)
+
+
+def test_is_changed_ignores_all_files_for_plain_lora_comment_and_local_vars(wc_dir):
+    (wc_dir / "pets.txt").write_text("cat", encoding="utf8")
+    (wc_dir / "globals.yaml").write_text("quality: best\n", encoding="utf8")
+    prompts = [
+        "a red cat, {big|small}",
+        "$hero = knight\na $hero in a castle",
+        "a cat <lora:my__pets__:0.8>",
+        "a cat # __pets__\n// <[warrior]>",
+        "<#7> __#foo__ 1 < 2 * 3 > 4",
+    ]
+    before = [nodes.ABWildcardNode.IS_CHANGED(text=p, seed=1) for p in prompts]
+    (wc_dir / "pets.txt").write_text("bigger dog", encoding="utf8")
+    (wc_dir / "globals.yaml").write_text("quality: ultra detailed\nhero: wizard\n", encoding="utf8")
+    (wc_dir / "extra.yaml").write_text("Knight:\n  Prompts: [knight]\n  Tags: [warrior]\n", encoding="utf8")
+    after = [nodes.ABWildcardNode.IS_CHANGED(text=p, seed=1) for p in prompts]
+    assert after == before
+
+
+def test_is_changed_tracks_nested_wildcards_angles_and_cycles(wc_dir):
+    (wc_dir / "top.txt").write_text("a <mid>\n", encoding="utf8")
+    (wc_dir / "mid.txt").write_text("with __sub/leaf__\n", encoding="utf8")
+    (wc_dir / "sub").mkdir()
+    leaf = wc_dir / "sub" / "leaf.txt"
+    leaf.write_text("moss", encoding="utf8")
+    other = wc_dir / "other.txt"
+    other.write_text("stone", encoding="utf8")
+
+    fp0 = nodes.ABWildcardNode.IS_CHANGED(text="__~2$$top__", seed=1)
+    other.write_text("boulder and gravel", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="__~2$$top__", seed=1) == fp0
+
+    leaf.write_text("glowing emerald moss", encoding="utf8")
+    fp1 = nodes.ABWildcardNode.IS_CHANGED(text="__~2$$top__", seed=1)
+    assert fp1 != fp0
+
+    # Mutual recursion terminates and tracks both files
+    a = wc_dir / "cycle_a.txt"
+    b = wc_dir / "cycle_b.txt"
+    a.write_text("__cycle_b__", encoding="utf8")
+    b.write_text("__cycle_a__", encoding="utf8")
+    c0 = nodes.ABWildcardNode.IS_CHANGED(text="__cycle_a__", seed=1)
+    b.write_text("__cycle_a__!", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="__cycle_a__", seed=1) != c0
+
+
+def test_is_changed_tracks_yaml_cards_affixes_and_tag_queries(wc_dir):
+    warriors = wc_dir / "warriors.yaml"
+    nature = wc_dir / "nature.yaml"
+    lights = wc_dir / "lights.txt"
+    unused = wc_dir / "unused.txt"
+
+    lights.write_text("sunset", encoding="utf8")
+    unused.write_text("dust", encoding="utf8")
+    warriors.write_text(
+        "Paladin:\n  Prompts: [holy knight]\n  Tags: [warrior, light]\n  Suffix: ['__lights__']\n",
+        encoding="utf8",
+    )
+    nature.write_text(
+        "Ancient Oak:\n  Prompts: [old tree]\n  Tags: [nature, forest]\n",
+        encoding="utf8",
+    )
+
+    for prompt in ("<[warrior]>", "__Paladin__"):
+        fp0 = nodes.ABWildcardNode.IS_CHANGED(text=prompt, seed=1)
+        # Unrelated card file and txt file do not trigger a re-run
+        nature.write_text(
+            "Ancient Oak:\n  Prompts: [towering ancient oak tree]\n  Tags: [nature, forest]\n",
+            encoding="utf8",
+        )
+        unused.write_text("swirling desert dust", encoding="utf8")
+        assert nodes.ABWildcardNode.IS_CHANGED(text=prompt, seed=1) == fp0
+
+        # Nested file inside the matched card's Suffix DOES trigger a re-run
+        lights.write_text("golden hour sunset!", encoding="utf8")
+        fp1 = nodes.ABWildcardNode.IS_CHANGED(text=prompt, seed=1)
+        assert fp1 != fp0
+        lights.write_text("sunset", encoding="utf8")
+
+    # Adding a card with the queried tag in another YAML file invalidates <[warrior]>
+    fp_tag = nodes.ABWildcardNode.IS_CHANGED(text="<[warrior]>", seed=1)
+    nature.write_text(
+        "Forest Ranger:\n  Prompts: [ranger]\n  Tags: [nature, warrior]\n",
+        encoding="utf8",
+    )
+    assert nodes.ABWildcardNode.IS_CHANGED(text="<[warrior]>", seed=1) != fp_tag
+
+
+def test_is_changed_tracks_globals_only_for_referenced_variables(wc_dir):
+    g = wc_dir / "globals.yaml"
+    boost = wc_dir / "boost.txt"
+    heavy = wc_dir / "heavy.txt"
+    boost.write_text("sharp", encoding="utf8")
+    heavy.write_text("unused", encoding="utf8")
+    g.write_text("quality: crisp, __boost__\nunused_preset: __heavy__\n", encoding="utf8")
+
+    fp0 = nodes.ABWildcardNode.IS_CHANGED(text="$quality, a portrait", seed=1)
+    # File referenced only by an unused global key is ignored
+    heavy.write_text("still completely unused!", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="$quality, a portrait", seed=1) == fp0
+
+    # File referenced inside the used global's value IS tracked
+    boost.write_text("razor sharp focus", encoding="utf8")
+    fp1 = nodes.ABWildcardNode.IS_CHANGED(text="$quality, a portrait", seed=1)
+    assert fp1 != fp0
+
+    # Editing globals.yaml itself is tracked
+    g.write_text("quality: ultra crisp, __boost__\nunused_preset: __heavy__\n", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="$quality, a portrait", seed=1) != fp1
+
+
+def test_is_changed_tracks_dynamic_cascade_braces_globs_and_shadowing(tmp_path, monkeypatch):
+    low_dir = tmp_path / "pack_wc"
+    high_dir = tmp_path / "user_wc"
+    low_dir.mkdir()
+    high_dir.mkdir()
+    monkeypatch.setattr(nodes, "get_all_wildcard_paths", lambda: [str(low_dir), str(high_dir)])
+    nodes.clear_caches()
+    monkeypatch.setattr(nodes, "_LAST_FINGERPRINT", None)
+
+    (low_dir / "colors.yaml").write_text("Color:\n  Prompts: [red, blue]\n  Tags: [color]\n", encoding="utf8")
+    (low_dir / "red_shades.yaml").write_text("Crimson:\n  Prompts: [crimson]\n  Tags: [shade, red]\n", encoding="utf8")
+    (low_dir / "green_shades.yaml").write_text("Emerald:\n  Prompts: [emerald]\n  Tags: [shade, green]\n", encoding="utf8")
+    (low_dir / "cats.txt").write_text("tabby", encoding="utf8")
+    (low_dir / "dogs.txt").write_text("husky", encoding="utf8")
+    (low_dir / "birds.txt").write_text("owl", encoding="utf8")
+
+    # 1. Variable -> tag query cascade ($c = <[color]>, $s = <[$c and shade]>)
+    cascade = "$c = <[color]>\n$s = <[ $c and shade ]>\n$c $s"
+    fp_cas = nodes.ABWildcardNode.IS_CHANGED(text=cascade, seed=1)
+    (low_dir / "green_shades.yaml").write_text("Emerald:\n  Prompts: [deep emerald]\n  Tags: [shade, green]\n", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text=cascade, seed=1) == fp_cas
+    (low_dir / "red_shades.yaml").write_text("Crimson:\n  Prompts: [dark crimson]\n  Tags: [shade, red]\n", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text=cascade, seed=1) != fp_cas
+
+    # 2. Braces and variables inside token names: __{cats|dogs}__ and __$pet__
+    for dyn_prompt in ("__{cats|dogs}__", "$pet = {cats|dogs}\n__$pet__"):
+        fp_dyn = nodes.ABWildcardNode.IS_CHANGED(text=dyn_prompt, seed=1)
+        (low_dir / "birds.txt").write_text("snowy owl", encoding="utf8")
+        assert nodes.ABWildcardNode.IS_CHANGED(text=dyn_prompt, seed=1) == fp_dyn
+        (low_dir / "dogs.txt").write_text("siberian husky", encoding="utf8")
+        assert nodes.ABWildcardNode.IS_CHANGED(text=dyn_prompt, seed=1) != fp_dyn
+
+    # 3. Missing file created later, and higher-priority folder shadowing
+    fp_miss = nodes.ABWildcardNode.IS_CHANGED(text="__dragons__", seed=1)
+    (low_dir / "dragons.txt").write_text("wyvern", encoding="utf8")
+    fp_low = nodes.ABWildcardNode.IS_CHANGED(text="__dragons__", seed=1)
+    assert fp_low != fp_miss
+    (high_dir / "dragons.txt").write_text("elder dragon", encoding="utf8")
+    assert nodes.ABWildcardNode.IS_CHANGED(text="__dragons__", seed=1) != fp_low
 
 
 def test_file_edited_on_disk_is_read_without_refresh(wc_dir):
